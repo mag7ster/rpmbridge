@@ -71,7 +71,7 @@ try {
                 conditional++;
                 return res.writeHead(304).end();
             }
-            const digest = scenario === 'valid' ? sha(rpm) : sha(scenario);
+            const digest = ['valid', 'fallback'].includes(scenario) ? sha(rpm) : sha(scenario);
             return res.writeHead(200, {ETag : '"' + (scenario === 'valid' ? 'release' : scenario) + '"'})
                 .end(JSON.stringify([ {link : '/test.rpm', digest, size : rpm.length} ]));
         }
@@ -83,7 +83,7 @@ try {
         ranges++;
         const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range).map(Number);
         assert(end < rpm.length - 1);
-        if (scenario === 'ignored')
+        if (scenario === 'ignored' || scenario === 'fallback')
             return res.writeHead(200).end(rpm);
         const total = scenario === 'changed' ? rpm.length + 1 : rpm.length;
         res.writeHead(206, {'Content-Range' : 'bytes ' + start + '-' + end + '/' + total});
@@ -125,6 +125,17 @@ try {
     await run('refresh');
     assert.equal(conditional, 2);
     assert.equal(full, 0);
+    const fullConfig = cfg + '\n[metadata]\nallow_full_download = true\n';
+    const fullPath = tmp + '/fallback.toml';
+    writeFileSync(fullPath, fullConfig);
+    const fallback = () => promisify(execFile)(prepare, [fullPath, tmp + '/fallback', 'refresh', sha(fullConfig)]);
+    scenario = 'ignored';
+    await assert.rejects(fallback(), /SHA-256 mismatch/);
+    scenario = 'fallback';
+    await fallback();
+    assert.equal(full, 2);
+    scenario = 'valid';
+    full = 0;
     if (process.argv.includes('--dnf')) {
         const command = (...args) =>
             promisify(execFile)('dnf', [ '-y', 'rpmbridge', ...args ], {timeout : 15000});
@@ -136,6 +147,8 @@ try {
         scenario = 'sidecar';
         await command(...add, '--dry-run');
         scenario = 'valid';
+        const literal = 'app-*.rpm; echo unwanted';
+        await assert.rejects(command(...add.slice(0, -1), '--asset=' + literal, '--dry-run'), /No RPM found/);
         const preview = await command(...add, '--dry-run');
         assert.match(preview.stdout, /desktop-v\*/);
         const id = preview.stderr.match(/Source ID: ([a-zA-Z0-9_-]+)/)[1];

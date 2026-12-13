@@ -1,0 +1,35 @@
+#pragma once
+#include "lock.h"
+#include "prepare.h"
+#include "temporary_directory.h"
+
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+class Cache {
+    std::filesystem::path current;
+    std::optional<FileLock> lock;
+    std::optional<TemporaryDirectory> staging;
+    void prune() const;
+
+public:
+    const std::filesystem::path root;
+
+    [[nodiscard]] const std::filesystem::path& workdir() const {
+        if (!staging) {
+            throw std::logic_error("Cache refresh not started");
+        }
+        return staging->path();
+    }
+
+    Cache(const std::filesystem::path& root, const std::string& key);
+    Cache(const Cache&) = delete;
+    bool begin(PrepareMode mode);
+    std::string document(const std::string& url) const;
+    void publish(const std::filesystem::path& dest) const;
+};
+
+void writefile(const std::filesystem::path& path, std::string_view data);
+std::string readfile(std::filesystem::path path);

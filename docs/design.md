@@ -14,6 +14,14 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 - `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Refresh revalidates documents with ETags and reuses headers by SHA-256.
 - Cleanup runs after publication, skips active DNF readers, and retires unused generations, headers, HTTP documents and obsolete configuration pointers after seven days. The current generation is retained. An interrupted worker leaves staging files for the next refresh.
 
+## C++ conventions
+
+Build in C++23 mode with compiler extensions disabled. Prefer standard library types, scoped ownership and typed arguments. Keep foreign API types at the boundary. In particular, keep libdnf5 access on the DNF thread and never pass a shell command to the worker.
+
+Both plugins use the typed worker client in `src/dnf/run.cpp`. It calls GLib's synchronous argument-vector API with a fixed executable. GLib is already a dependency of the Fedora stack. Only an explicit unavailable status can skip a source. Launch failures, abnormal termination and other errors propagate to the caller.
+
+Use the project LLVM-based format and the focused analyzer, bugprone, performance and modernization checks in `.clang-tidy`. The C++ standard is set in CMake. The formatting tool's language setting only controls parsing.
+
 ## Verification
 
 Run `tools/check-cpp.sh` after C++ changes. It checks formatting and runs clang-tidy against `build/compile_commands.json`. Use `tools/clangd-container.sh CONTAINER SOURCE_DIR` to refresh the host database and exported headers after changing a container build's sources or dependencies.

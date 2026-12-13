@@ -1,39 +1,44 @@
-#include "fixtures.hpp"
-#include "config.hpp"
-#include "discovery/suggest.hpp"
-#include "net/http.hpp"
+#include "config.h"
+#include "discovery/suggest.h"
+#include "fixtures.h"
+#include "net/http.h"
+
 #include <fstream>
 #include <map>
 
 using namespace std;
 
 // Stand in for HTTP HEAD so unit tests never contact a server.
-void probe(Asset &item, const string &header) {
-    if (!item.size)
+void probe(Asset& item, const string& header) {
+    if (!item.size) {
         item.size = 777;
-    if (header == "Content-Digest")
+    }
+    if (header == "Content-Digest") {
         item.digest = "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:";
+    }
 }
 
 class Discovery : public SourceTest {
-  protected:
+protected:
     const string base = "https://example.org/downloads/";
     const string sha256 = string(64, 'a');
     map<string, string> replies;
-    Document read = [this](const string &url) {
-        if (!replies.contains(url))
+    Document read = [this](const string& url) {
+        if (!replies.contains(url)) {
             throw runtime_error("Unexpected URL " + url);
+        }
         return replies.at(url);
     };
 
-    static string fixture(const string &path) {
+    static string fixture(const string& path) {
         ifstream file("tests/fixtures/" + path);
-        if (!file)
+        if (!file) {
             throw runtime_error("Cannot open fixture " + path);
+        }
         return {istreambuf_iterator<char>(file), {}};
     }
 
-    void expectPackage(const toml::table &cfg, const string &digest = "", uint64_t size = 777) {
+    void expectPackage(const toml::table& cfg, const string& digest = "", uint64_t size = 777) {
         validate(cfg);
         auto assets = discover(cfg, read);
         ASSERT_EQ(assets.size(), 1u);
@@ -66,7 +71,9 @@ TEST_F(Discovery, RegexExpandsLinkAndDecodesContentDigest) {
     expectPackage(config("regex"), string(64, '0'));
 }
 
-TEST_F(Discovery, DirectUsesPinnedSizeAndSha256) { expectPackage(config("direct"), sha256, 1234); }
+TEST_F(Discovery, DirectUsesPinnedSizeAndSha256) {
+    expectPackage(config("direct"), sha256, 1234);
+}
 
 TEST_F(Discovery, JsonReadsSizeAndDigest) {
     replies[base + "index"] = fixture("api/index.json");
@@ -117,7 +124,7 @@ TEST_F(Discovery, SuggestedGlobsSelectOnlyNativeArchitecture) {
 }
 
 class ReleaseChecksums : public Discovery {
-  protected:
+protected:
     const string api = "https://api.github.com/repos/a/b/releases?per_page=30&page=1";
     toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
 

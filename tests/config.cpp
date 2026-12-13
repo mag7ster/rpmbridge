@@ -1,9 +1,12 @@
-#include "fixtures.hpp"
-#include "config.hpp"
+#include "config.h"
+
+#include "fixtures.h"
 
 class Validation : public SourceTest {};
 
-TEST_F(Validation, AcceptsVersionOne) { EXPECT_NO_THROW(validate(config("direct"))); }
+TEST_F(Validation, AcceptsVersionOne) {
+    EXPECT_NO_THROW(validate(config("direct")));
+}
 
 TEST_F(Validation, RejectsUnknownVersion) {
     auto cfg = config("direct");
