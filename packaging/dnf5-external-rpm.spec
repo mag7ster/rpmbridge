@@ -29,7 +29,7 @@ mkdir -p %{buildroot}%{_sysconfdir}/dnf/external-rpm.d
 %ctest
 
 %files
-%doc README.md examples
+%doc README.md docs examples
 %license %{_datadir}/licenses/%{name}
 %config(noreplace) %{_sysconfdir}/dnf/libdnf5-plugins/external_rpm.conf
 %dir %{_sysconfdir}/dnf/external-rpm.d

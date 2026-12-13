@@ -9,6 +9,10 @@
 #include "hash.hpp"
 #include <toml++/toml.hpp>
 #include <fstream>
+#include <sys/file.h>
+#include <future>
+#include <deque>
+#include <functional>
 
 namespace fs = std::filesystem;
 using namespace libdnf5;
@@ -17,7 +21,13 @@ static std::exception_ptr last_error;
 class External final : public plugin::IPlugin {
     std::map<fs::path, repo::RepoWeakPtr> sources;
 
+    std::vector<int> readers;
+
   public:
+    ~External() override {
+        for (int fd : readers)
+            close(fd);
+    }
     using IPlugin::IPlugin;
     PluginAPIVersion get_api_version() const noexcept override { return PLUGIN_API_VERSION; }
     const char *get_name() const noexcept override { return "external_rpm"; }
@@ -57,6 +67,14 @@ class External final : public plugin::IPlugin {
         for (std::string arg; std::getline(args, arg, '\0');)
             if (arg == "--refresh")
                 refresh = true;
+        // Only the helper processes run concurrently. All libdnf5 access stays on this thread.
+        std::deque<std::pair<std::future<void>, std::function<void()>>> jobs;
+        auto finish_one = [&] {
+            auto &[worker, apply] = jobs.front();
+            worker.get();
+            apply();
+            jobs.pop_front();
+        };
         for (auto &[file, repo] : sources) {
             if (!repo->is_enabled())
                 continue;
@@ -80,15 +98,35 @@ class External final : public plugin::IPlugin {
                 auto mode = main.get_cacheonly_option().get_value() != "none" ? "offline"
                             : (refresh || repo->is_expired())                 ? "refresh"
                                                                               : "normal";
-                run({"/usr/libexec/dnf5-external-rpm/prepare", file.string(), root.string(), mode, key});
-                auto dest = fs::canonical(root / (key + ".current"));
-                if (pin)
-                    cfg.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
-                cfg.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
+                auto worker = std::async(std::launch::async, [file = file, root, mode, key] {
+                    try {
+                        run({"/usr/libexec/dnf5-external-rpm/prepare", file.string(), root.string(), mode,
+                             key});
+                    } catch (const std::exception &e) {
+                        throw std::runtime_error(file.string() + ": " + e.what());
+                    }
+                });
+                jobs.emplace_back(std::move(worker), [this, repo = repo, root, key, pin] {
+                    int fd = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                    if (fd < 0)
+                        throw std::runtime_error("Cannot open " + root.string());
+                    readers.push_back(fd);
+                    if (flock(fd, LOCK_SH))
+                        throw std::runtime_error("Cannot lock " + root.string());
+                    auto dest = fs::canonical(root / (key + ".current"));
+                    auto &options = repo->get_config();
+                    if (pin)
+                        options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
+                    options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
+                });
             } catch (const std::exception &e) {
                 throw std::runtime_error(file.string() + ": " + e.what());
             }
+            if (jobs.size() == 4)
+                finish_one();
         }
+        while (!jobs.empty())
+            finish_one();
     }
 };
 extern "C" {

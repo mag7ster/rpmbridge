@@ -1,9 +1,11 @@
-#include "providers.hpp"
+#include "net/http.hpp"
+#include "config.hpp"
+#include "providers/providers.hpp"
 #include <map>
 using namespace std;
 
 static map<string, string> replies;
-string fetch(const string &url, size_t, string, uint64_t, FILE *) {
+string fixture(const string &url) {
     check(replies.contains(url), "Unexpected URL " + url);
     return replies.at(url);
 }
@@ -14,12 +16,26 @@ void probe(Asset &item, const string &header) {
         item.digest = "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:";
 }
 int main() {
+    auto invalid = [](const string &cfg) {
+        try {
+            validate(toml::parse(cfg));
+        } catch (const exception &) {
+            return;
+        }
+        throw runtime_error("Unexpectedly accepted " + cfg);
+    };
+    const string direct = "[source]\nprovider='direct'\nurl='https://example.org/a.rpm'\n";
+    validate(toml::parse("version=1\n" + direct));
+    invalid("version=2\n" + direct);
+    invalid(direct + "unexpected=true");
+    invalid("[source]\nprovider='json'\nurl='https://example.org/'\nitems='$['\nlink='$.url'");
+    invalid("[source]\nprovider='regex'\nurl='https://example.org/'\nregex='.*'");
     const string base = "https://example.org/downloads/";
     const string sha(64, 'a');
     auto verify = [&](string source, string digest = "", string sum = "", uint64_t size = 777) {
         auto cfg = toml::parse("[source]\n" + source + "\n" + sum);
         validate(cfg);
-        auto rows = discover(cfg);
+        auto rows = discover(cfg, fixture);
         check(rows.size() == 1 && rows[0].url == base + "app.rpm" && rows[0].digest == digest &&
                   rows[0].size == size,
               "Mismatch: " + source);

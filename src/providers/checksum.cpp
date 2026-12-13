@@ -1,3 +1,4 @@
+#include "net/http.hpp"
 #include "providers.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
@@ -32,14 +33,14 @@ string expand(string pattern, const string &token, const string &value) {
     }
     return pattern;
 }
-static string from_file(const string &url, const toml::table &cfg) {
+static string from_file(const string &url, const toml::table &cfg, const Document &read) {
     auto path = url.substr(0, url.find_first_of("?#"));
     Text decoded(curl_easy_unescape(nullptr, path.substr(path.rfind('/') + 1).c_str(), 0, nullptr),
                  curl_free);
     check(bool(decoded), "Invalid RPM name");
     string name(decoded.get());
     auto target = expand(cfg["checksum"]["checksum_url"].value_or(string{}), "{name}", encode(name));
-    string content = fetch(resolve(url, expand(target, "{url}", url)));
+    string content = read(resolve(url, expand(target, "{url}", url)));
     string pattern = cfg["checksum"]["regex"].value_or(string{});
     if (pattern.empty())
         pattern = "(?m)^([a-fA-F0-9]{64})[ \\t]+\\*?" + RE2::QuoteMeta(name) + "\\r?$";
@@ -51,7 +52,7 @@ static string from_file(const string &url, const toml::table &cfg) {
           "Expected one SHA-256 entry for " + name);
     return digest;
 }
-void checksum(Asset &item, const toml::table &cfg) {
+void checksum(Asset &item, const toml::table &cfg, const Document &read) {
     auto section = cfg["checksum"];
     auto type = section["provider"].value_or(string("api"));
     if (auto length = section["length"].value<int64_t>())
@@ -59,7 +60,7 @@ void checksum(Asset &item, const toml::table &cfg) {
     if (type == "config")
         item.digest = section["sha256"].value_or(string{});
     if (type == "file")
-        item.digest = from_file(item.url, cfg);
+        item.digest = from_file(item.url, cfg, read);
     if (type == "header") {
         item.digest.clear();
         probe(item, section["header"].value_or(string("Content-Digest")));

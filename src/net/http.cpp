@@ -1,4 +1,4 @@
-#include "engine.hpp"
+#include "http.hpp"
 #include <curl/curl.h>
 #include <memory>
 #include <charconv>
@@ -29,7 +29,7 @@ size_t consume(char *data, size_t size, size_t n, void *arg) noexcept {
     return bytes;
 }
 static string request(const string &url, size_t limit, string range, uint64_t total, FILE *out, Asset *asset,
-                      const string &header) {
+                      const string &header, HttpDocument *document = nullptr) {
     check(url.starts_with("https://") && url.find_first_of(" \r\n\t") == string::npos &&
               url.find('\0') == string::npos,
           "Expected HTTPS URL");
@@ -39,6 +39,14 @@ static string request(const string &url, size_t limit, string range, uint64_t to
     auto set = [&](CURLoption key, auto value) {
         check(curl_easy_setopt(c.get(), key, value) == CURLE_OK, "curl option failed");
     };
+    unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
+    if (document && !document->etag.empty()) {
+        auto &tag = document->etag;
+        check(tag.find_first_of("\r\n") == string::npos && tag.size() <= 4096, "Invalid cached ETag");
+        headers.reset(curl_slist_append(nullptr, ("If-None-Match: " + tag).c_str()));
+        check(bool(headers), "Cannot allocate request headers");
+        set(CURLOPT_HTTPHEADER, headers.get());
+    }
     set(CURLOPT_URL, url.c_str());
     set(CURLOPT_USERAGENT, "dnf5-external-rpm/0.2");
     set(CURLOPT_FOLLOWLOCATION, 1L);
@@ -57,6 +65,19 @@ static string request(const string &url, size_t limit, string range, uint64_t to
     auto code = curl_easy_perform(c.get());
     long status = 0;
     curl_easy_getinfo(c.get(), CURLINFO_RESPONSE_CODE, &status);
+    if (document && code == CURLE_OK) {
+        if (status == 304 && !document->etag.empty())
+            return std::move(document->body);
+        curl_header *h = nullptr;
+        document->etag.clear();
+        if (status == 200 && curl_easy_header(c.get(), "ETag", 0, CURLH_HEADER, -1, &h) == CURLHE_OK &&
+            h->amount == 1) {
+            string tag = h->value;
+            if (tag.size() <= 4096 && (tag.starts_with('"') || tag.starts_with("W/\"")) &&
+                tag.ends_with('"') && tag.find_first_of("\r\n") == string::npos)
+                document->etag = tag;
+        }
+    }
     if (asset) {
         if (range.empty()) {
             if (status == 405 || status == 501)
@@ -106,4 +127,9 @@ void probe(Asset &asset, const string &header) {
     request(asset.url, 0, "", 0, nullptr, &asset, header);
     if (!asset.size)
         request(asset.url, 1, "0-0", 0, nullptr, &asset, "");
+}
+
+HttpDocument revalidate(const string &url, HttpDocument previous) {
+    previous.body = request(url, 8388608, "", 0, nullptr, nullptr, "", &previous);
+    return previous;
 }

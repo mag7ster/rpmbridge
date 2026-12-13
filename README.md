@@ -30,6 +30,8 @@ repository = "owner/project"
 asset = "myapp-*.x86_64.rpm"
 ```
 
+See the [configuration reference](docs/configuration.md) for all providers and checksum options.
+
 The filename determines the DNF repository ID. Use `--repo` to see which packages the source provides. Leave other repositories enabled during installation so DNF can find dependencies.
 
 ```sh

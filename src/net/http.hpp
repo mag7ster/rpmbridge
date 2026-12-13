@@ -1,0 +1,14 @@
+#pragma once
+#include "common.hpp"
+#include <cstdio>
+
+struct RangeError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+std::string fetch(const std::string &url, size_t limit = 8388608, std::string range = "", uint64_t total = 0,
+                  FILE *out = nullptr);
+void probe(Asset &asset, const std::string &header);
+struct HttpDocument {
+    std::string etag, body;
+};
+HttpDocument revalidate(const std::string &url, HttpDocument previous);

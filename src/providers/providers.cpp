@@ -2,85 +2,27 @@
 #include <jsoncons/json.hpp>
 #include <jsoncons_ext/jsonpath/jsonpath.hpp>
 #include <fnmatch.h>
-#include <regex>
+
 #include <re2/re2.h>
-#include <set>
-#include <map>
 using namespace std;
 using jsoncons::json;
-void validate(const toml::table &cfg) {
-    using Keys = set<string>;
-    static const map<string, Keys> sources = {
-        {"github", {"repository", "asset", "tag"}},
-        {"direct", {"url"}},
-        {"forgejo", {"host", "repository", "asset", "tag"}},
-        {"gitlab", {"host", "repository", "asset", "tag"}},
-        {"html", {"url", "selector", "attribute", "template", "asset"}},
-        {"regex", {"url", "regex", "template", "asset"}},
-        {"json", {"url", "items", "link", "digest", "size_path", "template"}}};
-    static const map<string, Keys> sums = {
-        {"config", {"sha256"}}, {"api", {}}, {"file", {"checksum_url", "regex"}}, {"header", {"header"}}};
-    auto src = cfg["source"]["provider"].value_or(string{});
-    auto sum = cfg["checksum"]["provider"].value_or(string("api"));
-    check(sources.contains(src),
-          "Set source.provider to github, direct, gitlab, forgejo, html, json or regex");
-    check(sums.contains(sum), "Set checksum.provider to api, config, file or header");
-    for (auto &[key, node] : cfg) {
-        string table(key.str());
-        check(node.is_table() && Keys{"source", "metadata", "trust", "checksum"}.contains(table),
-              "Invalid table " + table);
-        for (auto &[field, value] : *node.as_table()) {
-            string k(field.str());
-            bool ok = false;
-            if (table == "metadata" || table == "trust")
-                ok = value.is_boolean() && k == (table == "trust" ? "allow_unsigned" : "allow_full_download");
-            else if (table == "checksum" && k == "length")
-                ok = value.is_integer() && value.value_or(int64_t(0)) > 0;
-            else
-                ok = value.is_string() && !value.as_string()->get().empty() &&
-                     (k == "provider" || (table == "source" ? sources.at(src) : sums.at(sum)).contains(k));
-            check(ok, "Invalid or unknown " + table + "." + k);
+void validate_paths(const toml::table &cfg) {
+    for (auto key : {"items", "link", "digest", "size_path"})
+        if (auto path = cfg["source"][key].value<string>()) {
+            try {
+                jsoncons::jsonpath::make_expression<json>(*path);
+            } catch (const exception &e) {
+                throw runtime_error(string("Invalid source.") + key + " JSONPath: " + e.what());
+            }
         }
-    }
-    auto need = [&](string t, string k) { check(cfg[t][k].is_string(), "Set " + t + "." + k); };
-    need("source", sources.at(src).contains("repository") ? "repository" : "url");
-    if (src == "forgejo")
-        need("source", "host");
-    if (src == "html")
-        need("source", "selector");
-    if (src == "regex")
-        need("source", "regex");
-    if (src == "json") {
-        need("source", "items");
-        need("source", "link");
-    }
-    if (sum == "file")
-        need("checksum", "checksum_url");
-    if (src == "github")
-        check(regex_match(cfg["source"]["repository"].value_or(string{}),
-                          regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")),
-              "Expected owner/project");
-    if (sum == "header") {
-        auto key = cfg["checksum"]["header"].value_or(string("Content-Digest"));
-        check(!regex_match(key, regex("etag|if-none-match", regex::icase)), "ETag is not a SHA-256 checksum");
-    }
-    if (sum == "config")
-        check(regex_match(cfg["checksum"]["sha256"].value_or(string{}), regex("[0-9a-f]{64}")),
-              "Set checksum.sha256 to 64 lowercase hex characters");
-    if (src == "direct")
-        check(cfg["source"]["url"].value_or(string{}).starts_with("https://"), "Expected HTTPS source.url");
-    if (cfg["trust"]["allow_unsigned"].value_or(false))
-        check(src == "direct" && sum == "config",
-              "Unsigned packages require a direct URL and a pinned lowercase SHA-256");
 }
-
 static string field(const json &obj, const string &key) {
     return obj.contains(key) && !obj.at(key).is_null() ? obj.at(key).as<string>() : "";
 }
-static vector<Asset> releases(const toml::table &cfg, const string &provider) {
+static vector<Asset> releases(const toml::table &cfg, const string &provider, const Document &read) {
     auto src = cfg["source"];
     auto repo = src["repository"].value_or(string{});
-    check(regex_match(repo, regex("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+")), "Expected owner/project");
+
     auto host = src["host"].value_or(string("https://gitlab.com"));
     auto tag = src["tag"].value_or(string("*"));
     auto asset = src["asset"].value_or(string("*.rpm"));
@@ -93,7 +35,7 @@ static vector<Asset> releases(const toml::table &cfg, const string &provider) {
         url = host + "/api/v1/repos/" + repo + "/releases?limit=30";
     string previous;
     for (int page = 1; page <= 10; page++) {
-        auto raw = fetch(url + "&page=" + to_string(page));
+        auto raw = read(url + "&page=" + to_string(page));
         if (raw == previous)
             break;
         auto rows = json::parse(raw);
@@ -124,7 +66,7 @@ static vector<Asset> releases(const toml::table &cfg, const string &provider) {
     return {};
 }
 
-vector<Asset> discover(const toml::table &cfg) {
+vector<Asset> discover(const toml::table &cfg, const Document &read) {
     auto src = cfg["source"];
     auto provider = src["provider"].value_or(string{});
     auto url = src["url"].value_or(string{});
@@ -133,9 +75,9 @@ vector<Asset> discover(const toml::table &cfg) {
     if (provider == "direct")
         result.push_back({url, "", 0});
     else if (provider == "github" || provider == "forgejo" || provider == "gitlab")
-        result = releases(cfg, provider);
+        result = releases(cfg, provider, read);
     else {
-        auto body = fetch(url);
+        auto body = read(url);
         auto link = [&](const string &value) { return resolve(url, expand(pattern, "{url}", value)); };
         if (provider == "json") {
             auto doc = json::parse(body);
@@ -182,6 +124,6 @@ vector<Asset> discover(const toml::table &cfg) {
     }
     check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
     for (auto &item : result)
-        checksum(item, cfg);
+        checksum(item, cfg, read);
     return result;
 }
