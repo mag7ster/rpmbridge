@@ -10,7 +10,7 @@ base=rpmbridge-$version
 mkdir -p "$work/SOURCES" dist
 tar czf "$work/SOURCES/$base.tar.gz" --transform="s,^,$base/," \
     CMakeLists.txt LICENSE src profiles cmake/*.cmake packaging/rpmbridge.conf packaging/rpmbridge.sysusers \
-    .deps/*.tar.gz examples/*.toml README.md docs/*.md tests/*.cpp tests/*.h tests/fixtures tests/native.sh tests/https.mjs
+    .deps/*.tar.gz examples/*.toml README.md docs/*.md tests/*.cpp tests/*.h tests/fixtures tests/native.sh tests/signed-fixtures.sh tests/https.mjs
 sed "s/@PROJECT_VERSION@/$version/" packaging/rpmbridge.spec > "$work/rpmbridge.spec"
 rpmbuild --define "_topdir $work" -ba "$work/rpmbridge.spec"
 cp "$work"/RPMS/*/"$base"-*.rpm "$work"/SRPMS/*.rpm dist/

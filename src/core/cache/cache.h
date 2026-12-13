@@ -15,6 +15,7 @@ class Cache {
     std::filesystem::path current;
     std::optional<FileLock> lock;
     std::optional<TemporaryDirectory> staging;
+    std::string prefix;
     void prune() const;
 
 public:
@@ -30,7 +31,8 @@ public:
     Cache(const std::filesystem::path& root, const std::string& key);
     Cache(const Cache&) = delete;
     static bool complete(const std::filesystem::path& repo);
-    bool begin(PrepareMode mode);
+    bool begin(PrepareMode mode, std::string_view profile = {});
+    std::filesystem::path generation(const std::string& identity) const;
     std::string document(const std::string& url, std::chrono::seconds lifetime = {}) const;
     void publish(const std::filesystem::path& dest) const;
 };

@@ -74,11 +74,7 @@ std::string source_status(const Diagnostics& report, Cache& cache, PrepareMode m
 }
 
 void publish(const Cache& cache, const std::vector<Package>& packages, const std::string& identity) {
-    auto dest = cache.root / ("repo-" + sha(identity));
-    if (fs::exists(dest) && !Cache::complete(dest)) {
-        // Keep the damaged generation in place for existing readers.
-        dest += "-" + cache.workdir().filename().string();
-    }
+    auto dest = cache.generation(identity);
     if (!fs::exists(dest)) {
         auto staging = cache.workdir() / "repo";
         repository(staging / "repodata", packages);
@@ -118,9 +114,13 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     check(key == source_key(text, vars), "Configuration changed, retry");
     auto cfg = toml::parse(text);
     expand_variables(cfg, vars);
-    validate(cfg);
+    auto profile = validate(cfg);
+    std::ostringstream mapping;
+    if (!profile.empty()) {
+        mapping << profile;
+    }
     Cache cache(root, key);
-    if (!cache.begin(mode)) {
+    if (!cache.begin(mode, mapping.view())) {
         return;
     }
     const bool checking = mode == PrepareMode::inspect;
@@ -156,18 +156,21 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
             std::cerr << '\n';
         }
     };
+    auto from_source = [&](auto&& operation) {
+        try {
+            return operation();
+        } catch (const SourceUnavailable&) {
+            record("Unavailable");
+            throw;
+        }
+    };
     std::vector<Asset> assets;
     if (mode == PrepareMode::suggest) {
         check(!vars.basearch.empty(), "Missing DNF basearch");
         assets.push_back(suggest(cfg, read, vars.basearch));
         validate(cfg);
     } else {
-        try {
-            assets = discover(cfg, read, &report);
-        } catch (const SourceUnavailable&) {
-            record("Unavailable");
-            throw;
-        }
+        assets = from_source([&] { return discover(cfg, read, &report); });
     }
     auto state = source_status(report, cache, mode, history.old);
     check(assets.size() <= 100, "Expected at most 100 RPMs");
@@ -202,14 +205,9 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
         if (allow_unsigned) {
             check(!asset.digest.empty(), "trust.allow_unsigned requires an external SHA-256 for each RPM");
         }
-        auto p = [&] {
-            try {
-                return package(asset, cache, cfg["metadata"]["allow_full_download"].value_or(false), inspect);
-            } catch (const SourceUnavailable&) {
-                record("Unavailable");
-                throw;
-            }
-        }();
+        auto p = from_source([&] {
+            return package(asset, cache, cfg["metadata"]["allow_full_download"].value_or(false), inspect);
+        });
         std::unique_ptr<char, decltype(&g_free)> name{cr_package_nevra(p.get()), g_free};
         check(name != nullptr, "Missing RPM NEVRA");
         check(names.insert(name.get()).second, "Duplicate NEVRA, narrow source.asset");

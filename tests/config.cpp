@@ -6,6 +6,21 @@ namespace rpmbridge::core {
 
 class Validation : public SourceTest {};
 
+TEST_F(Validation, ReleasePoliciesAreIndependent) {
+    for (bool full : {false, true}) {
+        for (bool unsigned_rpm : {false, true}) {
+            for (auto age : {"0h", "72h"}) {
+                toml::table cfg{
+                    {"source", from_url("https://github.com/a/b", "")},
+                    {"metadata", toml::table{{"allow_full_download", full}}},
+                    {"trust", toml::table{{"allow_unsigned", unsigned_rpm}, {"min_release_age", age}}}};
+                EXPECT_NO_THROW(validate(cfg));
+                EXPECT_EQ(min_release_age(cfg), std::chrono::hours(age[0] == '0' ? 0 : 72));
+            }
+        }
+    }
+}
+
 TEST_F(Validation, AcceptsVersionOne) {
     EXPECT_NO_THROW(validate(config("direct")));
 }

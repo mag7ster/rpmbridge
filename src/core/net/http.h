@@ -9,6 +9,10 @@ struct SourceUnavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+struct DocumentTooLarge : SourceUnavailable {
+    using SourceUnavailable::SourceUnavailable;
+};
+
 struct RangeError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };

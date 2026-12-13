@@ -11,7 +11,7 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 - `src/worker/main.cpp` handles worker arguments, exit codes and exceptions. `src/core/prepare.cpp` coordinates one source. Root sessions launch the worker under the rpmbridge system account. Regular users retain their own UID and cache.
 - `src/core/config/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/core/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
 - `src/core/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/core/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
-- `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Each generation includes a SHA-256 for repomd.xml. After upgrading from a version without this checksum, refresh each cache online before using offline mode. Refresh revalidates documents with ETags and reuses headers by SHA-256.
+- `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. Release sources additionally require a v2 generation matching the SHA-256 of the effective profile. A profile change requires an online refresh. A fresh generation is reused for an hour. Offline mode requires a cache hit. Each generation includes a SHA-256 for repomd.xml. After upgrading from a version without this checksum, refresh each cache online before using offline mode. Refresh revalidates documents with ETags and reuses headers by SHA-256.
 - Cleanup runs after publication, skips active DNF readers, and retires unused generations, headers, HTTP documents and obsolete configuration pointers after seven days. The current generation is retained. An interrupted worker leaves staging files for the next refresh.
 
 ## Worker privileges
@@ -20,7 +20,7 @@ The RPM installs a sysusers.d definition and requires `/usr/bin/setpriv`. Both D
 
 The plugin shares a temporary group-readable copy of the source file. System workers share one UID and use per-source directories under `/var/cache/rpmbridge/work`. Existing root-owned caches stay in place. Run `sudo dnf makecache` after upgrading before using offline mode. Local profile overrides must be readable by the worker.
 
-DNF reads a private snapshot of the index and three metadata files. The client checks the generation path and opens regular files without following symlinks, with a 64 MiB limit per file. The snapshot outlives repository loading. Treat the worker's generated metadata as external input. UID separation does not isolate sources from one another or authenticate the publisher.
+DNF reads a private snapshot of the index and three metadata files. The client checks the generation path and opens regular files without following symlinks, with a 64 MiB limit per file. The client parses the index with libxml2, rejects DTDs and unexpected metadata paths, and rechecks the index and data checksums on the bytes it copies. These checks detect corruption. The snapshot outlives repository loading. Treat the worker's generated metadata as external input. UID separation does not isolate sources from one another or authenticate the publisher.
 
 ## C++ conventions
 
@@ -28,7 +28,7 @@ Keep shared types and helpers in `rpmbridge` and the DNF-independent library in 
 
 Build in C++23 mode with compiler extensions disabled. Prefer standard library types, scoped ownership and typed arguments. Keep foreign API types at the boundary. In particular, keep libdnf5 access on the DNF thread and never pass a shell command to the worker.
 
-Both plugins use the typed worker client in `src/dnf/run.cpp`. It calls GLib's synchronous argument-vector API with a fixed executable. GLib is already a dependency of the Fedora stack. Only an explicit unavailable status can skip a source. Launch failures, abnormal termination and other errors propagate to the caller.
+Workspace permissions and account selection live in `src/dnf/workspace.cpp`. Snapshot input checks live in `src/dnf/snapshot.cpp`. Both plugins use the typed worker client in `src/dnf/run.cpp`. It calls GLib's synchronous argument-vector API with a fixed executable. GLib is already a dependency of the Fedora stack. Only an explicit unavailable status can skip a source. Launch failures, abnormal termination and other errors propagate to the caller.
 
 Use the project LLVM-based format and the focused analyzer, bugprone, performance and modernization checks in `.clang-tidy`. The C++ standard is set in CMake. The formatting tool's language setting only controls parsing.
 
@@ -52,6 +52,33 @@ The loopback server tests failed ranges, damaged headers, concurrent workers, HT
 
 Add `--transaction` alongside `--dnf` to test signature enforcement with an unsigned RPM whose dependencies are installed. Use a package absent from the RPM database. DNF runs the transaction with `tsflags=test`.
 
-## Next steps
+## Resource limits and isolation
 
-Measure warm and cold startup with many sources. Test disk exhaustion and interrupted publication. Keep distribution work separate until explicitly requested.
+Workers have a 180 second wall timeout, 120 seconds of CPU time, a 1 GiB address space limit and a 2 GiB limit per output file. Lower inherited limits remain in force. ASan builds omit the address space cap because of their shadow mapping. File limits do not bound total disk usage. HTTP documents have an 8 MiB limit. For a profile ending in `?per_page=30&page={page}`, an oversized page triggers a retry at the same offset with ten releases per page within the ten-request budget.
+
+Each system worker runs under the same service account. A separate mount namespace or per-source sandbox could further isolate caches. That would need testing with DNS, TLS trust stores, local profiles and unprivileged containers. Current checks do not protect one source from a compromised worker running under the same UID.
+
+## Extended container tests
+
+Use a disposable Fedora container with the installed plugins, worker, and system account. The signed test imports a temporary public key into the container RPM database and installs and removes a fixture. Use a fresh key for each run. Install rpm-build, rpm-sign and gnupg2 for fixture creation.
+
+```sh
+tests/signed-fixtures.sh /tmp/test-rpms
+node tests/https.mjs /path/to/fixture.rpm ./build/prepare --dnf --signed /tmp/test-rpms
+```
+
+Add `--benchmark` with GNU time installed for local cold, warm, cache-only, refresh and outage measurements. The harness reports elapsed time, HTTP request counts and the maximum RSS reported by time. RSS does not sum concurrent workers. Use an otherwise empty sources directory.
+
+For core and worker instrumentation, use GCC with libasan, libubsan and gcov. The discovery test needs the installed profiles. Run from the project root.
+
+```sh
+cmake -B instrument -GNinja -DWITH_DNF5=OFF \
+  -DCMAKE_CXX_FLAGS="-g1 -fsanitize=address,undefined -fno-omit-frame-pointer --coverage"
+cmake --build instrument
+export ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1
+ctest --test-dir instrument --output-on-failure
+node tests/https.mjs /path/to/fixture.rpm ./instrument/prepare --worker-discovery
+gcov -n instrument/CMakeFiles/rpmbridge-core.dir/src/core/{*,*/*}.gcno \
+    instrument/CMakeFiles/rpmbridge-index.dir/src/core/common/*.gcno \
+    instrument/CMakeFiles/prepare.dir/src/worker/*.gcno
+```

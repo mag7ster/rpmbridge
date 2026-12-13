@@ -5,10 +5,26 @@
 #include "prepare.h"
 #include "profiles/profile.h"
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
+#include <sys/resource.h>
 #include <sysexits.h>
+#include <system_error>
 #include <unistd.h>
+
+namespace {
+void limit_resource(int resource, rlim_t limit) {
+    rlimit current{};
+    if (getrlimit(resource, &current) != 0) {
+        throw std::system_error(errno, std::generic_category(), "Read worker limits");
+    }
+    current.rlim_max = current.rlim_cur = std::min(current.rlim_cur, limit);
+    if (setrlimit(resource, &current) != 0) {
+        throw std::system_error(errno, std::generic_category(), "Set worker limits");
+    }
+}
+} // namespace
 
 int main(int argc, char** argv) {
     namespace core = rpmbridge::core;
@@ -16,6 +32,17 @@ int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "";
     try {
         alarm(180);
+        limit_resource(RLIMIT_CPU, 120);
+        limit_resource(RLIMIT_FSIZE, 2ULL << 30);
+        // AddressSanitizer reserves a large virtual shadow mapping.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define RPMBRIDGE_ASAN
+#endif
+#endif
+#if !defined(__SANITIZE_ADDRESS__) && !defined(RPMBRIDGE_ASAN)
+        limit_resource(RLIMIT_AS, 1ULL << 30);
+#endif
         rpmbridge::Variables vars;
         if (argc >= 5 && std::string_view(argv[argc - 3]) == "--target") {
             vars = {argv[argc - 2], argv[argc - 1]};

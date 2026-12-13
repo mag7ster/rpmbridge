@@ -13,6 +13,7 @@ struct Response {
     std::string range, body;
     std::ostream* file;
     size_t received = 0;
+    bool too_large = false;
 };
 
 size_t consume(char* data, size_t size, size_t n, void* arg) noexcept {
@@ -20,7 +21,11 @@ size_t consume(char* data, size_t size, size_t n, void* arg) noexcept {
     long status = 0;
     curl_easy_getinfo(r.handle, CURLINFO_RESPONSE_CODE, &status);
     auto bytes = size * n;
-    if (status != (r.range.empty() ? 200 : 206) || bytes > r.limit - r.received) {
+    if (status != (r.range.empty() ? 200 : 206)) {
+        return 0;
+    }
+    if (bytes > r.limit - r.received) {
+        r.too_large = true;
         return 0;
     }
     r.received += bytes;
@@ -83,6 +88,9 @@ std::string request(const std::string& url, size_t limit, std::string range, uin
         code == CURLE_GOT_NOTHING) {
         throw SourceUnavailable(status >= 400 ? "HTTP " + std::to_string(status)
                                               : std::string(curl_easy_strerror(code)));
+    }
+    if (document && r.too_large) {
+        throw DocumentTooLarge("Metadata response exceeds " + std::to_string(limit) + " bytes");
     }
     if (document && code == CURLE_OK) {
         if (status == 304 && !document->etag.empty()) {

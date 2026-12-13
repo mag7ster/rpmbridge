@@ -6,7 +6,7 @@
 
 namespace rpmbridge::core {
 
-void validate(const toml::table& cfg);
+toml::table validate(const toml::table& cfg);
 
 void expand_variables(toml::table& cfg, const Variables& vars);
 std::chrono::seconds min_release_age(const toml::table& cfg);

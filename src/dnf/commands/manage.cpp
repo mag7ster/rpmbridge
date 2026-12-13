@@ -5,6 +5,7 @@
 #include "lock.h"
 #include "temporary_directory.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <sys/stat.h>
 #include <system_error>
 #include <toml++/toml.hpp>
+#include <vector>
 
 namespace rpmbridge::dnf::commands {
 
@@ -81,8 +83,12 @@ void Management::run() {
     const auto vars = worker::variables(*get_context().get_base().get_vars());
     auto cache = [&](const std::string& id) { return worker::cache_path(config, "rpmbridge-" + id); };
     if (action == "list") {
-        std::cout << "ID\tState\tStatus (" << (geteuid() == 0 ? "system" : "user") << " cache)\n";
-        for (auto& entry : fs::directory_iterator(dir)) {
+        if (!get_context().get_quiet()) {
+            std::cout << "ID\tState\tStatus (" << (geteuid() == 0 ? "system" : "user") << " cache)\n";
+        }
+        std::vector<fs::directory_entry> entries(fs::directory_iterator(dir), fs::directory_iterator{});
+        std::ranges::sort(entries);
+        for (const auto& entry : entries) {
             auto file = entry.path().filename();
             bool off = file.string().ends_with(".toml.disabled");
             if (off) {

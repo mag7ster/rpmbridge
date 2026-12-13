@@ -86,8 +86,10 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
     Package p(nullptr, cr_package_free);
     if (!a.digest.empty() && a.size && fs::exists(cached)) {
         try {
+            auto bytes = fs::file_size(cached);
+            check(bytes <= max_header && a.size > bytes, "Invalid cached RPM size");
             p = load(cached, a);
-            check(a.size > fs::file_size(cached), "Invalid cached RPM size");
+            check(std::cmp_equal(p->rpm_header_end, bytes), "Invalid cached RPM header length");
             path = cached;
         } catch (const std::runtime_error& e) {
             std::cerr << "Discarding damaged RPM header: " << e.what() << '\n';

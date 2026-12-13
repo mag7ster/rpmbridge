@@ -70,6 +70,9 @@ public:
             if (path.extension() != ".toml") {
                 continue;
             }
+            if (file.is_symlink() || !file.is_regular_file()) {
+                throw std::runtime_error("Expected regular source file: " + path.string());
+            }
             auto id = "rpmbridge-" + path.stem().string();
             if (id == "rpmbridge-" ||
                 id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=

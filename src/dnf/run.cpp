@@ -1,22 +1,14 @@
 #include "run.h"
 
-#include "metadata.h"
-#include "temporary_directory.h"
+#include "workspace.h"
 
 #include <array>
-#include <fcntl.h>
 #include <format>
-#include <fstream>
 #include <glib.h>
 #include <libdnf5/conf/config_main.hpp>
 #include <libdnf5/conf/vars.hpp>
-#include <linux/openat2.h>
 #include <memory>
-#include <optional>
-#include <pwd.h>
 #include <stdexcept>
-#include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sysexits.h>
 #include <unistd.h>
 
@@ -28,117 +20,6 @@ fs::path cache_path(const libdnf5::ConfigMain& config, const std::string& repo_i
                                : fs::absolute(config.get_cachedir_option().get_value()) / "rpmbridge";
     return root / repo_id;
 }
-
-// All path components below the worker cache are untrusted, even after the child exits.
-std::string output(const fs::path& path, bool optional) {
-    open_how how{.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK, .resolve = RESOLVE_NO_SYMLINKS};
-    int fd = static_cast<int>(syscall(SYS_openat2, AT_FDCWD, path.c_str(), &how, sizeof(how)));
-    if (fd < 0) {
-        if (optional && errno == ENOENT) {
-            return {};
-        }
-        throw std::system_error(errno, std::generic_category(), path.string());
-    }
-    struct stat st{};
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size > (64 << 20)) {
-        close(fd);
-        throw std::runtime_error("Invalid worker output: " + path.string());
-    }
-    std::string text(st.st_size, '\0');
-    auto count = read(fd, text.data(), text.size());
-    close(fd);
-    if (count != st.st_size) {
-        throw std::runtime_error("Incomplete worker output: " + path.string());
-    }
-    return text;
-}
-
-namespace {
-void save(const fs::path& path, const std::string& data) {
-    std::ofstream out;
-    out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.open(path, std::ios::binary);
-    out << data;
-    out.close();
-}
-
-} // namespace
-
-void snapshot(const fs::path& root, const std::string& key, const fs::path& dest) {
-    auto generation = fs::read_symlink(root / (key + ".current"));
-    if (generation.parent_path() != root || !generation.filename().string().starts_with("repo-")) {
-        throw std::runtime_error("Invalid repository cache pointer");
-    }
-    auto dir = generation / "repodata";
-    auto index = output(dir / "repomd.xml");
-    fs::create_directory(dest / "repodata");
-    for (const auto& name : metadata_files(index)) {
-        if (name.empty()) {
-            throw std::runtime_error("Invalid repository index");
-        }
-        save(dest / "repodata" / name, output(dir / name));
-    }
-    save(dest / "repodata/repomd.xml", index);
-}
-
-namespace {
-struct Account {
-    uid_t uid;
-    gid_t gid;
-};
-
-Account account() {
-    static const Account result = [] {
-        passwd entry{}, *found = nullptr;
-        std::array<char, 16384> buf{};
-        if (getpwnam_r("rpmbridge", &entry, buf.data(), buf.size(), &found) || !found || !entry.pw_uid ||
-            !entry.pw_gid) {
-            throw std::runtime_error("Missing or invalid rpmbridge system account");
-        }
-        return Account{entry.pw_uid, entry.pw_gid};
-    }();
-    return result;
-}
-
-void workspace(const fs::path& dir) {
-    if (geteuid() != 0) {
-        return;
-    }
-    auto user = account();
-    fs::create_directories(dir);
-    int fd = open(dir.c_str(), O_NOFOLLOW | O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        throw std::system_error(errno, std::generic_category(), dir.string());
-    }
-    if (fchmod(fd, 0700) || fchown(fd, user.uid, user.gid)) {
-        auto error = errno;
-        close(fd);
-        throw std::system_error(error, std::generic_category(), dir.string());
-    }
-    close(fd);
-}
-
-// Give the worker a read-only copy even for root-only source files.
-struct Input {
-    std::optional<TemporaryDirectory> tmp;
-    fs::path path;
-
-    explicit Input(const fs::path& file) : path(file) {
-        if (geteuid() != 0) {
-            return;
-        }
-        auto group = account().gid;
-        tmp.emplace("/tmp/rpmbridge-input-XXXXXX");
-        path = tmp->path() / file.filename();
-        fs::copy_file(file, path);
-        if (chown(path.c_str(), 0, group) || chmod(path.c_str(), 0640) ||
-            chown(tmp->path().c_str(), 0, group) || chmod(tmp->path().c_str(), 0710)) {
-            throw std::system_error(errno, std::generic_category(), "Cannot share source");
-        }
-    }
-};
-
-} // namespace
 
 Variables variables(const libdnf5::Vars& vars) {
     auto get = [&](const std::string& name) {

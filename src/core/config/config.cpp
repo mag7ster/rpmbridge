@@ -30,7 +30,7 @@ std::chrono::seconds min_release_age(const toml::table& cfg) {
     return std::chrono::seconds(count * unit);
 }
 
-void validate(const toml::table& cfg) {
+toml::table validate(const toml::table& cfg) {
     using Keys = std::set<std::string>;
     static const std::map<std::string, Keys> sources = {
         {"direct", {"url"}},
@@ -46,8 +46,9 @@ void validate(const toml::table& cfg) {
     const auto& fields = release ? release_keys : sources.at(src);
     auto age = min_release_age(cfg);
     check(!age.count() || release, "trust.min_release_age requires a release provider");
+    toml::table release_profile;
     if (release) {
-        auto release_profile = profile(src);
+        release_profile = profile(src);
         check(!age.count() || release_profile.contains("published_at"), "Profile has no published_at field");
         if (cfg["source"]["include_prereleases"]) {
             check(
@@ -81,6 +82,16 @@ void validate(const toml::table& cfg) {
                 ok = value.is_string() && !value.as_string()->get().empty() &&
                      value.as_string()->get().find('\0') == std::string::npos &&
                      (k == "provider" || (table == "source" ? fields : sums.at(sum)).contains(k));
+            }
+            if (!ok && table == "source" && !fields.contains(k) && k != "provider") {
+                std::string allowed = "provider";
+                for (const auto& field : fields) {
+                    allowed += ", " + field;
+                }
+                if (release && release_profile.contains("prerelease")) {
+                    allowed += ", include_prereleases";
+                }
+                throw std::runtime_error("Unknown source." + k + " for " + src + ". Use one of: " + allowed);
             }
             check(ok, "Invalid or unknown " + table + "." + k);
         }
@@ -153,6 +164,7 @@ void validate(const toml::table& cfg) {
         check(release || (src == "direct" && sum == "config"),
               "trust.allow_unsigned requires a release profile or a direct URL with pinned checksum.sha256");
     }
+    return release_profile;
 }
 
 void expand_variables(toml::table& cfg, const Variables& vars) {

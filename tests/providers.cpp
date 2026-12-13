@@ -112,6 +112,44 @@ TEST_F(Discovery, SelfHostedGitLabEncodesSubgroups) {
     expectPackage(toml::table{{"source", from_url("https://git.example.org/a/sub/b.git", "gitlab")}});
 }
 
+TEST_F(Discovery, SmallerReleasePagesKeepTheOffset) {
+    auto source = from_url("https://github.com/a/b", "");
+    source.insert("tag", "v1");
+    int calls = 0;
+    Document pages = [&](const std::string& url) {
+        ++calls;
+        if (calls == 1) {
+            return std::string(R"([{"tag_name":"v9","assets":[]}])");
+        }
+        if (calls == 2) {
+            EXPECT_TRUE(url.ends_with("?per_page=30&page=2"));
+            throw DocumentTooLarge("limit");
+        }
+        EXPECT_TRUE(url.ends_with("?per_page=10&page=4"));
+        return fixture("api/releases.json");
+    };
+    auto assets = discover(toml::table{{"source", source}}, pages);
+    EXPECT_EQ(assets.at(0).tag, "v1");
+    EXPECT_EQ(calls, 3);
+}
+
+TEST_F(Discovery, ArchitectureAliasesAndNoarch) {
+    auto url = "https://api.github.com/repos/a/b/releases?per_page=30&page=1";
+    for (auto alias : {"amd64", "x86-64", "noarch"}) {
+        auto body = fixture("api/architectures.json");
+        body.replace(body.find("x86_64"), 6, alias);
+        replies[url] = body;
+        toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+        EXPECT_EQ(suggest(cfg, read, "x86_64").url, "https://example.org/app.rpm");
+    }
+    auto body = fixture("api/architectures.json");
+    body.replace(body.find("aarch64"), 7, "arm64");
+    body.insert(body.find("\"name\": \"app-1.0-1.arm64"), "\"digest\":\"" + sha256 + "\",");
+    replies[url] = body;
+    toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+    EXPECT_EQ(suggest(cfg, read, "aarch64").url, "https://example.org/arm.rpm");
+}
+
 TEST_F(Discovery, SuggestedGlobsSelectOnlyNativeArchitecture) {
     replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] =
         fixture("api/architectures.json");

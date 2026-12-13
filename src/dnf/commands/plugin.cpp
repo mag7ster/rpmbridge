@@ -38,7 +38,8 @@ void Management::set_argument_parser() {
     cmd->set_description(descriptions.at(action));
     if (action != "list") {
         target = std::make_unique<libdnf5::cli::session::StringArgumentList>(
-            *this, action == "add" ? "URL" : "ID", "Source", 1);
+            *this, action == "add" ? "URL" : "ID",
+            action == "add" ? "HTTPS project URL" : "Source ID from dnf rpmbridge list", 1);
     }
     if (action != "add" && action != "repair") {
         return;

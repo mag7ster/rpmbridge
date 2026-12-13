@@ -23,13 +23,13 @@ import {promisify} from 'node:util';
 
 assert(existsSync('/run/.containerenv'), 'Use a disposable Podman container');
 const [fixture, prepare] = process.argv.slice(2);
-const rpm = readFileSync(fixture);
+let rpm = readFileSync(fixture);
 const tmp = mkdtempSync('/tmp/rpmbridge-');
 const anchor = '/etc/pki/ca-trust/source/anchors/' + tmp.split('/').pop() + '.crt';
 const sha = data => createHash('sha256').update(data).digest('hex');
 const cache = tmp + '/cache';
 let scenario = 'valid', manifestRequests = 0, conditional = 0, full = 0, ranges = 0;
-let url, server;
+let url, server, interrupt, requests = 0;
 const waiting = [];
 const targetRequests = [];
 const files = [];
@@ -43,10 +43,17 @@ try {
     copyFileSync(tmp + '/cert', anchor);
     execFileSync('update-ca-trust', [ 'extract' ]);
     server = createServer({cert : readFileSync(anchor), key : readFileSync(tmp + '/key')}, (req, res) => {
+        requests++;
         if (/^\/fc[0-9]+\/\w+\/manifest$/.test(req.url)) {
             targetRequests.push(req.url);
             return res.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
         }
+        if (req.url === '/oversized')
+            return res.end(Buffer.alloc(8388609));
+        if (req.url === '/redirect')
+            return res.writeHead(302, {Location : '/manifest'}).end();
+        if (req.url === '/downgrade')
+            return res.writeHead(302, {Location : 'http://127.0.0.1:1/manifest'}).end();
         if (req.url === '/invalid-json')
             return res.end('<html>');
         if (req.url === '/unavailable')
@@ -100,24 +107,29 @@ try {
         }
         if (req.url === '/manifest') {
             manifestRequests++;
+            if (interrupt) {
+                interrupt.kill('SIGKILL');
+                interrupt = undefined;
+                return res.destroy();
+            }
             if (scenario === 'valid' && req.headers['if-none-match'] === '"release"') {
                 conditional++;
                 return res.writeHead(304).end();
             }
-            const digest = ['valid', 'fallback'].includes(scenario) ? sha(rpm) : sha(scenario);
+            const digest = ['valid', 'fallback', 'substitute'].includes(scenario) ? sha(rpm) : sha(scenario);
             return res.writeHead(200, {ETag : '"' + (scenario === 'valid' ? 'release' : scenario) + '"'})
                 .end(JSON.stringify([ {link : '/test.rpm', digest, size : rpm.length} ]));
         }
         assert.equal(req.url, '/test.rpm');
         if (!req.headers.range) {
             full++;
-            return res.writeHead(200).end(rpm);
+            return res.writeHead(200).end(scenario === 'substitute' ? Buffer.alloc(rpm.length) : rpm);
         }
         ranges++;
         const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range).map(Number);
         assert(end < rpm.length - 1);
         if (scenario === 'ignored' || scenario === 'fallback')
-            return res.writeHead(200).end(rpm);
+            return res.writeHead(200).end(scenario === 'substitute' ? Buffer.alloc(rpm.length) : rpm);
         const total = scenario === 'changed' ? rpm.length + 1 : rpm.length;
         res.writeHead(206, {'Content-Range' : 'bytes ' + start + '-' + end + '/' + total});
         if (scenario === 'disconnect')
@@ -130,10 +142,79 @@ try {
     url = 'https://127.0.0.1:' + server.address().port;
     const cfg = readFileSync(new URL("./fixtures/config/https.toml", import.meta.url), "utf8")
                     .replace("{origin}", url);
+    if (process.argv.includes('--benchmark')) {
+        const measure = async (label, ...args) => {
+            const start = performance.now(), before = requests;
+            const {stderr} = await promisify(execFile)('/usr/bin/time',
+                [ '-f', '%M KiB', 'dnf', ...args, '-q', 'repoquery' ], {timeout : 60000});
+            console.log(label, Math.round(performance.now() - start), 'ms', requests - before,
+                        'HTTP', stderr.trim().split('\n').at(-1));
+        };
+        await measure('baseline', '--disable-plugin=rpmbridge', '--disablerepo=*');
+        await measure('empty', '--disablerepo=*');
+        for (const count of [1, 10, 50]) {
+            const repos = [];
+            for (let i = 0; i < count; ++i) {
+                const id = 'bench-' + process.pid + '-' + count + '-' + i;
+                const path = '/etc/rpmbridge/sources.d/' + id + '.toml';
+                writeFileSync(path, cfg, {flag : 'wx'});
+                files.push(path);
+                repos.push('--repo=rpmbridge-' + id);
+            }
+            await measure(count + ' cold', ...repos);
+            await measure(count + ' warm', ...repos);
+            await measure(count + ' offline', '-C', ...repos);
+            await measure(count + ' refresh', '--refresh', ...repos);
+        }
+        const outage = '/etc/rpmbridge/sources.d/bench-outage.toml';
+        writeFileSync(outage, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});
+        files.push(outage);
+        await measure('outage', '--repo=rpmbridge-bench-outage', '--repo=rpmbridge-bench-' + process.pid + '-1-0');
+        for (const file of files.splice(0))
+            rmSync(file);
+        manifestRequests = ranges = conditional = 0;
+    }
+    if (process.argv.includes('--signed')) {
+        const bundle = process.argv[process.argv.indexOf('--signed') + 1];
+        const path = '/etc/rpmbridge/sources.d/signed-fixture.toml';
+        const pkg = 'rpmbridge-fixture';
+        const transact = op => promisify(execFile)(
+            'dnf', [ '-y', '--refresh', '--repo=rpmbridge-signed-fixture', op, pkg ], {timeout : 30000});
+        writeFileSync(path, cfg, {flag : 'wx'});
+        files.push(path);
+        rpm = readFileSync(bundle + '/1.rpm');
+        await assert.rejects(transact('install'), /key|signature/i);
+        execFileSync('rpm', ['--import', bundle + '/key.asc']);
+        await transact('install');
+        const installed = () => readFileSync('/usr/share/rpmbridge-fixture/version', 'utf8').trim();
+        assert.equal(installed(), '1');
+        rpm = readFileSync(bundle + '/2.rpm');
+        scenario = 'substitute';
+        await assert.rejects(transact('upgrade'), /checksum|digest/i);
+        assert.equal(installed(), '1');
+        scenario = 'valid';
+        await transact('upgrade');
+        assert.equal(installed(), '2');
+        await transact('remove');
+        rmSync(path);
+        rpm = readFileSync(fixture);
+        manifestRequests = ranges = full = conditional = 0;
+        console.log('Signed install, rejected substitution, signed upgrade and removal passed');
+    }
     const key = sha(cfg), link = cache + '/' + key + '.current';
     writeFileSync(tmp + '/source.toml', cfg);
     const run = mode =>
         promisify(execFile)(prepare, [ tmp + '/source.toml', cache, mode, key ], {timeout : 15000});
+    const checkURL = endpoint => {
+        const source = cfg.replace('/manifest', endpoint);
+        const path = tmp + endpoint + '.toml';
+        writeFileSync(path, source);
+        return promisify(execFile)(prepare, [path, tmp + endpoint, 'refresh', sha(source)]);
+    };
+    await checkURL('/redirect');
+    await assert.rejects(checkURL('/oversized'), /exceeds 8388608 bytes/);
+    await assert.rejects(checkURL('/downgrade'), /protocol|unsupported/i);
+    manifestRequests = ranges = 0;
     await Promise.all([ run('normal'), run('normal') ]);
     assert.equal(manifestRequests, 1);
     assert.equal(ranges, 3);
@@ -157,12 +238,22 @@ try {
     scenario = 'valid';
     await run('refresh');
     assert.equal(conditional, 2);
+    const interrupted = run('refresh');
+    interrupt = interrupted.child;
+    await assert.rejects(interrupted, {signal : 'SIGKILL'});
+    assert.equal(readlinkSync(link), generation);
+    await run('offline');
+    await run('refresh');
+    assert(!readdirSync(cache).some(name => name.startsWith('tmp-')));
     const header = cache + '/' + sha(rpm) + '.header';
     const original = readFileSync(header);
     writeFileSync(header, 'broken');
     const beforeRepair = ranges;
     await run('refresh');
     assert.equal(ranges, beforeRepair + 3);
+    assert.deepEqual(readFileSync(header), original);
+    writeFileSync(header, Buffer.concat([original, Buffer.from('extra')]));
+    await run('refresh');
     assert.deepEqual(readFileSync(header), original);
     const index = readlinkSync(link) + '/repodata/repomd.xml';
     writeFileSync(index, readFileSync(index, 'utf8').replace('</repomd>', ''));
@@ -175,6 +266,9 @@ try {
         await assert.rejects(run('offline'), /No cached metadata/);
         await run('normal');
         assert.notEqual(readlinkSync(link) + '/repodata/', dir);
+        const repaired = readlinkSync(link);
+        await run('refresh');
+        assert.equal(readlinkSync(link), repaired);
         await run('offline');
     }
     assert.equal(full, 0);
@@ -189,6 +283,22 @@ try {
     assert.equal(full, 2);
     scenario = 'valid';
     full = 0;
+    if (process.argv.includes('--worker-discovery')) {
+        const dir = tmp + '/review';
+        mkdirSync(dir);
+        const worker = (...args) => promisify(execFile)(prepare, [...args, '--target', '45', 'x86_64']);
+        await worker('--suggest', dir, url + '/a/b', 'forgejo', 'app-*.x86_64.rpm', '', '', '--signed');
+        const source = dir + '/source.toml';
+        await worker('--check', source);
+        const original = readFileSync(source, 'utf8');
+        scenario = 'renamed';
+        await worker('--inspect', source, dir + '/cache', dir + '/proposal');
+        assert.equal(readFileSync(dir + '/proposal', 'utf8'), original.replace('app-*.', 'new-*.'));
+        scenario = 'multiple';
+        await worker('--inspect', source, dir + '/cache', dir + '/ambiguous');
+        assert(!existsSync(dir + '/ambiguous'));
+        scenario = 'valid';
+    }
     if (process.argv.includes('--dnf')) {
         const command = (...args) =>
             promisify(execFile)('dnf', [ '-y', 'rpmbridge', ...args ], {timeout : 15000});
@@ -225,6 +335,18 @@ try {
         chmodSync(path, 0o600);
         await command('validate', id);
         await command('check', id);
+        const local = '/etc/rpmbridge/profiles.d/fixture' + process.pid + '.toml';
+        const profile = readFileSync('/usr/share/rpmbridge/profiles/forgejo.toml', 'utf8');
+        writeFileSync(local, profile, {flag : 'wx'});
+        files.push(local);
+        writeFileSync(path, preview.stdout.replace('forgejo', 'fixture' + process.pid));
+        const repoQuery = (...args) => promisify(execFile)('dnf', [ ...args, '--repo=rpmbridge-' + id, 'repoquery' ]);
+        await Promise.all([repoQuery(), repoQuery()]);
+        await repoQuery('-C');
+        writeFileSync(local, profile.replace('$.tag_name', '$.other_tag'));
+        await assert.rejects(repoQuery('-C'), /No cached metadata/);
+        writeFileSync(path, preview.stdout);
+        await command('check', id);
         const work = '/var/cache/rpmbridge/work/rpmbridge-' + id;
         const uid = Number(execFileSync('id', ['-u', 'rpmbridge']));
         assert.notEqual(uid, 0);
@@ -242,6 +364,8 @@ try {
         }
         chmodSync(path, 0o644);
         assert.match((await command('list')).stdout, /system cache/);
+        const quiet = await promisify(execFile)('dnf', [ '--quiet', 'rpmbridge', 'list' ]);
+        assert(!quiet.stdout.includes('system cache'));
         assert(preview.stdout.includes("package = '" + packageName + "'"));
         writeFileSync(path, preview.stdout.replace("package = '" + packageName + "'", "package = 'unexpected'"));
         await assert.rejects(command('check', id), /Expected package unexpected/);

@@ -11,12 +11,12 @@ Asset suggest(toml::table& cfg, const Document& read, const std::string& arch) {
     check(!candidates.empty(), "No RPM found. Check --tag and --asset");
     if (!source.contains("asset")) {
         static const std::regex other(
-            "(^|[._-])(x86_64|amd64|arm64|aarch64|i[3-6]86|ppc64le|s390x|riscv64|src|"
+            "(^|[._-])(x86_64|x86-64|amd64|arm64|aarch64|i[3-6]86|ppc64le|s390x|riscv64|src|"
             "nosrc|debuginfo|debugsource)(?=[._-]|$)");
         std::erase_if(candidates, [&](const Asset& a) {
             for (std::sregex_iterator it(a.name.begin(), a.name.end(), other), end; it != end; ++it) {
                 auto token = (*it)[2].str();
-                if (token != arch && !(arch == "x86_64" && token == "amd64") &&
+                if (token != arch && !(arch == "x86_64" && (token == "amd64" || token == "x86-64")) &&
                     !(arch == "aarch64" && token == "arm64")) {
                     return true;
                 }

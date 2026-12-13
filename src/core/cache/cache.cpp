@@ -15,9 +15,14 @@ namespace rpmbridge::core {
 namespace fs = std::filesystem;
 
 std::string readfile(fs::path p) {
+    const auto size = fs::file_size(p);
+    check(size <= 64ULL << 20, "File exceeds 64 MiB: " + p.string());
     std::ifstream f(p, std::ios::binary);
-    check(f.is_open(), "Cannot read " + p.string());
-    return {std::istreambuf_iterator<char>(f), {}};
+    std::string data(size, '\0');
+    check(f.read(data.data(), static_cast<std::streamsize>(size)) &&
+              f.peek() == std::char_traits<char>::eof() && !f.bad(),
+          "Cannot read entire file " + p.string());
+    return data;
 }
 
 void writefile(const fs::path& p, std::string_view data) {
@@ -50,28 +55,48 @@ std::optional<std::chrono::sys_seconds> modified(const fs::path& path) {
 
 bool Cache::complete(const fs::path& repo) {
     auto dir = repo / "repodata";
-    if (!fs::is_regular_file(dir / "repomd.xml")) {
+    if (!fs::is_regular_file(dir / "repomd.xml") || fs::file_size(dir / "repomd.xml") > 1024 * 1024) {
         return false;
     }
     auto index = readfile(dir / "repomd.xml");
     auto digest = repo / "repomd.sha256";
-    if (!fs::is_regular_file(digest) || readfile(digest) != sha(index)) {
+    if (!fs::is_regular_file(digest) || fs::file_size(digest) != 64 || readfile(digest) != sha(index)) {
         return false;
     }
     for (const auto& name : metadata_files(index)) {
         if (name.empty() || !fs::is_regular_file(dir / name) || fs::is_empty(dir / name) ||
-            !name.starts_with(sha(readfile(dir / name)))) {
+            fs::file_size(dir / name) > (64ULL << 20) || !name.starts_with(sha(readfile(dir / name)))) {
             return false;
         }
     }
     return true;
 }
 
-bool Cache::begin(PrepareMode mode) {
+fs::path Cache::generation(const std::string& identity) const {
+    auto base = prefix + sha(identity);
+    auto dest = root / base;
+    // Keep using a repaired generation even after the damaged original is pruned.
+    if (fs::is_symlink(current)) {
+        auto active = fs::read_symlink(current);
+        if (active.parent_path() == root && active.filename().string().starts_with(base + "-") &&
+            !fs::is_symlink(active) && complete(active)) {
+            return active;
+        }
+    }
+    if (!fs::exists(dest) || (!fs::is_symlink(dest) && complete(dest))) {
+        return dest;
+    }
+    return root / (base + "-" + workdir().filename().string());
+}
+
+bool Cache::begin(PrepareMode mode, std::string_view profile) {
+    prefix = profile.empty() ? "repo-" : "repo-v2-" + sha(profile) + "-";
     const auto timestamp = modified(current);
-    if (timestamp && complete(current) &&
+    if (timestamp && fs::is_symlink(current) &&
+        fs::read_symlink(current).filename().string().starts_with(prefix) &&
         (mode == PrepareMode::offline ||
-         (mode == PrepareMode::normal && std::chrono::system_clock::now() - *timestamp < 1h))) {
+         (mode == PrepareMode::normal && std::chrono::system_clock::now() - *timestamp < 1h)) &&
+        complete(current)) {
         return false;
     }
     check(mode != PrepareMode::offline, "No cached metadata, run dnf makecache");

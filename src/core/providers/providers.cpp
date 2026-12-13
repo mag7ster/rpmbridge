@@ -138,8 +138,22 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
     const bool include_prereleases = src["include_prereleases"].value_or(false);
     auto asset = src["asset"].value_or(std::string("*.rpm"));
     std::string previous;
-    for (int page = 1; page <= 10; ++page) {
-        auto raw = read(expand(url, "{page}", std::to_string(page)));
+    int page = 1;
+    for (int request = 0; request < 10; ++request) {
+        std::string raw;
+        try {
+            raw = read(expand(url, "{page}", std::to_string(page)));
+        } catch (const DocumentTooLarge&) {
+            // Resume at the same offset for projects publishing many assets per release.
+            constexpr std::string_view suffix = "?per_page=30&page={page}";
+            if (!url.ends_with(suffix) || request == 9) {
+                throw;
+            }
+            url.replace(url.size() - suffix.size(), suffix.size(), "?per_page=10&page={page}");
+            page = (page - 1) * 3 + 1;
+            continue;
+        }
+        ++page;
         if (raw == previous) {
             break;
         }

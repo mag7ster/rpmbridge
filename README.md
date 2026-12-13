@@ -13,7 +13,7 @@ Use a C++23 compiler and standard library. From the repository root, run
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config rpm-build \
     dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel \
-    glib2-devel openssl-devel re2-devel tomlplusplus-devel gtest-devel
+    libxml2-devel glib2-devel openssl-devel re2-devel tomlplusplus-devel gtest-devel
 
 ./packaging/build-rpm.sh
 sudo dnf install ./dist/rpmbridge-*.x86_64.rpm
