@@ -1,14 +1,14 @@
 # rpmbridge
 
-**Experimental** — Tested on Fedora 45 (x86_64). Review generated sources before enabling them.
+**Experimental** — Review generated sources before enabling them.
 
 rpmbridge is a DNF5 plugin for installing and updating RPMs from projects that publish packages without a repository. It supports GitHub Releases, GitLab, Forgejo, direct HTTPS links, JSON APIs, and web pages.
 
 The plugin reads RPM headers using HTTP range requests and caches repository metadata locally. DNF resolves dependencies, downloads full packages directly from the source, and verifies them before installation.
 
-## Install on Fedora 45
+## Install on Fedora 44 and 45
 
-Download the [latest release](https://github.com/mag7ster/rpmbridge/releases/latest) for x86_64 or aarch64. The RPMs are unsigned. Compare the SHA-256 with the digest on GitHub before installing.
+Starting with v0.2.1, both Fedora versions use the same RPM per architecture. Download the [latest release](https://github.com/mag7ster/rpmbridge/releases/latest) for x86_64 or aarch64. The RPMs are unsigned. Compare the SHA-256 with the digest on GitHub before installing.
 
 ```sh
 gh release download --repo mag7ster/rpmbridge --pattern "*.$(uname -m).rpm" --output rpmbridge.rpm
@@ -21,8 +21,8 @@ See [local build instructions](docs/build.md) to build from source.
 ## Check rpmbridge’s own releases
 
 ```sh
-dnf rpmbridge add https://github.com/mag7ster/rpmbridge --dry-run
-sudo dnf rpmbridge add https://github.com/mag7ster/rpmbridge
+dnf rpmbridge add https://github.com/mag7ster/rpmbridge --asset 'rpmbridge-*.${basearch}.rpm' --dry-run
+sudo dnf rpmbridge add https://github.com/mag7ster/rpmbridge --asset 'rpmbridge-*.${basearch}.rpm'
 sudo dnf rpmbridge check rpmbridge
 ```
 

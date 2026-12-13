@@ -16,9 +16,11 @@ The build script downloads pinned versions of Lexbor and jsoncons, verifies thei
 ## GitHub Actions
 
 Pull requests and pushes to main build on native x86_64 and aarch64 runners.
-The Fedora 45 containers run [Ansible](../packaging/ci.yml) and install
+The Fedora 44 build containers run [Ansible](../packaging/ci.yml) and install
 BuildRequires from the spec. The RPM check phase runs offline CTest.
 
-To publish, push a tag matching the CMake version (for example, `v0.2.0`).
+To publish, push a tag matching the CMake version (for example, `v0.2.1`).
 The [workflow](../.github/workflows/rpm.yml) publishes both unsigned binary
-RPMs together after both builds and smoke tests pass. Each smoke test installs the RPM in a fresh Fedora container and checks source management offline. Source and debug RPMs stay out of releases.
+RPMs together after both builds and smoke tests pass.
+CI omits the distribution suffix and tests the same RPM in fresh Fedora 44
+and 45 containers. Local builds keep the host distribution suffix. Source and debug RPMs stay out of releases.

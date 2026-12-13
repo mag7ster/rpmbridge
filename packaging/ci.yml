@@ -45,7 +45,7 @@
         chdir: "{{ root }}"
 
     - name: Build binary RPM and run offline CTest through the spec
-      ansible.builtin.command: rpmbuild --define "_topdir {{ root }}" -bb rpmbridge.spec
+      ansible.builtin.command: rpmbuild --define "_topdir {{ root }}" --define "dist %{nil}" -bb rpmbridge.spec
       args:
         chdir: "{{ root }}"
 

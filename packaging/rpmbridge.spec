@@ -1,6 +1,6 @@
 Name: rpmbridge
 Version: @PROJECT_VERSION@
-Release: 2%{?dist}
+Release: 1%{?dist}
 Summary: External RPM sources for DNF5
 License: GPL-3.0-or-later AND Apache-2.0 AND BSL-1.0
 Source0: %{name}-%{version}.tar.gz
@@ -43,6 +43,9 @@ Native libdnf5 plugin for TOML-defined HTTPS sources with local RPM metadata.
 %{_libexecdir}/rpmbridge
 
 %changelog
+* Sun Dec 13 2026 rpmbridge <build@localhost> - 0.2.1-1
+- Build one release RPM per architecture for Fedora 44 and 45.
+
 * Sun Dec 13 2026 Local build <build@localhost> - 0.2.0-2
 - Run system workers under rpmbridge and support a minimum release age.
 

@@ -10,16 +10,17 @@ permissions:
 
 jobs:
   build:
-    strategy: &native
+    strategy:
       fail-fast: false
       matrix:
-        include:
+        arch: &arches [x86_64, aarch64]
+        include: &runners
           - arch: x86_64
             runner: ubuntu-24.04
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    container: registry.fedoraproject.org/fedora:45
+    container: registry.fedoraproject.org/fedora:44
     steps:
       - uses: actions/checkout@v4
       - run: dnf install -y ansible-core dnf5-plugins rpm-build tar gzip redhat-rpm-config
@@ -32,9 +33,14 @@ jobs:
 
   smoke:
     needs: build
-    strategy: *native
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: *arches
+        fedora: [44, 45]
+        include: *runners
     runs-on: ${{ matrix.runner }}
-    container: registry.fedoraproject.org/fedora:45
+    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -67,5 +73,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "rpmbridge $GITHUB_REF_NAME" --generate-notes \
-            --notes "Fedora 45. Unsigned RPMs for x86_64 and aarch64." \
+            --notes "Fedora 44 and 45. Unsigned RPMs for x86_64 and aarch64." \
             ./*.x86_64.rpm ./*.aarch64.rpm
