@@ -3,6 +3,7 @@
 #include "run.h"
 #include "temporary_directory.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <deque>
@@ -111,8 +112,13 @@ public:
             std::string mode;
             bool skip;
             bool available = false;
+            bool changed = false;
         };
 
+        if (sources.empty()) {
+            return;
+        }
+        FileLock sources_guard("/etc/rpmbridge/sources.d", FileLock::Mode::shared);
         std::vector<PendingSource> jobs;
         const auto vars = worker::variables(*get_base().get_vars());
         for (auto& [file, repo] : sources) {
@@ -132,8 +138,10 @@ public:
                     (!cfg.get_mirrorlist_option().empty() || !cfg.get_metalink_option().empty())) {
                     throw std::runtime_error("Cannot combine allow_unsigned with mirrors");
                 }
+                // DNF expires the local snapshot on every operation. Only an explicit
+                // refresh should bypass the worker's independent freshness check.
                 auto mode = main.get_cacheonly_option().get_value() != "none" ? "offline"
-                            : (refresh || repo->is_expired())                 ? "refresh"
+                            : refresh                                         ? "refresh"
                                                                               : "normal";
                 bool skip = cfg.get_skip_if_unavailable_option().get_value();
                 jobs.push_back({repo, std::move(root), std::move(key), allow_unsigned, file, mode, skip});
@@ -148,8 +156,12 @@ public:
                 for (auto index = next++; index < jobs.size(); index = next++) {
                     auto& job = jobs[index];
                     try {
+                        std::error_code ec;
+                        const auto before = fs::last_write_time(job.root, ec);
                         job.available =
                             worker::prepare(vars, job.file, job.root, job.mode, job.key, job.skip);
+                        job.changed = job.mode != "offline" &&
+                                      (!job.available || before != fs::last_write_time(job.root, ec));
                     } catch (const std::exception& e) {
                         throw std::runtime_error(job.file.string() + ": " + e.what());
                     }
@@ -180,6 +192,9 @@ public:
                 job.repo->set_sync_strategy(repo::Repo::SyncStrategy::TRY_CACHE);
             }
             options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
+        }
+        if (std::ranges::any_of(jobs, &PendingSource::changed)) {
+            worker::maintain(jobs.front().root.parent_path());
         }
     }
 };

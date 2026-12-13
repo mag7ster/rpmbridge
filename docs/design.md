@@ -12,7 +12,7 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 - `src/core/config/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/core/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
 - `src/core/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/core/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
 - `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. Release sources additionally require a v2 generation matching the SHA-256 of the effective profile. A profile change requires an online refresh. A fresh generation is reused for an hour. Offline mode requires a cache hit. Each generation includes a SHA-256 for repomd.xml. After upgrading from a version without this checksum, refresh each cache online before using offline mode. Refresh revalidates documents with ETags and reuses headers by SHA-256.
-- Cleanup runs after publication, skips active DNF readers, and retires unused generations, headers, HTTP documents and obsolete configuration pointers after seven days. The current generation is retained. An interrupted worker leaves staging files for the next refresh.
+- Cleanup after publication retains current repodata for offline use. The next refresh or maintenance pass removes interrupted staging directories. See [cache policy](#cache-policy).
 
 ## Worker privileges
 
@@ -48,6 +48,8 @@ In a disposable Podman container with Node.js, OpenSSL, ca-certificates and the 
 node tests/https.mjs /path/to/fixture.rpm ./build/prepare --dnf
 ```
 
+Use --disk-full only in a disposable container with a private /dev/shm tmpfs of at most 128 MiB. It fills that filesystem, checks that refresh fails without losing offline data, then frees space and retries. The --worker-discovery option also checks write isolation on kernels supporting Landlock.
+
 The loopback server tests failed ranges, damaged headers, concurrent workers, HTTP 304, offline recovery and cleanup. Omit `--dnf` to test the worker alone.
 
 Add `--transaction` alongside `--dnf` to test signature enforcement with an unsigned RPM whose dependencies are installed. Use a package absent from the RPM database. DNF runs the transaction with `tsflags=test`.
@@ -56,7 +58,16 @@ Add `--transaction` alongside `--dnf` to test signature enforcement with an unsi
 
 Workers have a 180 second wall timeout, 120 seconds of CPU time, a 1 GiB address space limit and a 2 GiB limit per output file. Lower inherited limits remain in force. ASan builds omit the address space cap because of their shadow mapping. File limits do not bound total disk usage. HTTP documents have an 8 MiB limit. For a profile ending in `?per_page=30&page={page}`, an oversized page triggers a retry at the same offset with ten releases per page within the ten-request budget.
 
-Each system worker runs under the same service account. A separate mount namespace or per-source sandbox could further isolate caches. That would need testing with DNS, TLS trust stores, local profiles and unprivileged containers. Current checks do not protect one source from a compromised worker running under the same UID.
+Workers use Landlock ABI 3 or newer to restrict filesystem writes before parsing source data. Preparation can write in the source cache, repair can also write in its proposal directory, and validation has no writable directory. Reads, network access and existing file descriptors are outside this policy. The system account and no-new-privileges settings still apply. If the ABI is missing or the kernel blocks the probe, the worker warns and retains ordinary OS permissions. Errors installing a supported ruleset stop the operation.
+
+## Cache policy
+
+The system cache and each user cache have separate budgets. Each source has a soft 64 MiB limit. A separate unprivileged maintenance invocation can write across the cache tree to enforce a soft 512 MiB total. It makes no network requests and skips busy sources. DNF schedules it after changes, unavailable sources and successful inspections. Warm hits and cache-only queries avoid the extra process. Cleanup needs no daemon.
+
+- HTTP documents use gzip level 1 and retain the ETag together with the body. The reader accepts old plain entries, caps decompressed bodies at 8 MiB and refetches damaged entries. Responses without validators are stored only for an explicit freshness interval such as the daily archive check.
+- Unreferenced generations expire after 24 hours. Old configuration pointers, unused headers, HTTP entries and obsolete status files expire after seven days. The current status and repodata stay available. Headers referenced by the current generation survive ordinary age-based cleanup.
+- Under pressure, discard unreferenced generations, HTTP responses, unused headers and finally active headers, oldest first within each group. Budgets use logical file sizes and exclude active staging. Current repodata can exceed the limits. DNF manages its own downloads separately.
+- Removing a source clears its system cache. Other users' caches are cleaned on their next maintenance pass. Disabling a source preserves its cache. A manually removed source may leave an empty root-owned directory until housekeeping by the administrator.
 
 ## Extended container tests
 

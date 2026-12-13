@@ -35,7 +35,7 @@ Use the ID shown by `list` without the `rpmbridge-` prefix.
 | `repair ID [--dry-run]` | Preview a filter change and ask before saving |
 | `disable ID` | Rename the file to `ID.toml.disabled` |
 | `enable ID` | Validate and restore the file |
-| `remove ID` | Confirm deletion of the file, leaving installed packages in place |
+| `remove ID` | Confirm removal of the file and its system cache. Installed packages stay in place |
 
 Use sudo for changes. For example, run `sudo dnf rpmbridge disable myapp` to pause updates. Signature presence does not establish trust. DNF verifies packages during a transaction.
 

@@ -5,6 +5,7 @@
 #include <array>
 #include <format>
 #include <glib.h>
+#include <iostream>
 #include <libdnf5/conf/config_main.hpp>
 #include <libdnf5/conf/vars.hpp>
 #include <memory>
@@ -61,6 +62,14 @@ bool invoke(Variables vars, bool skip_unavailable, auto... args) {
 } // namespace
 
 using std::string_literals::operator""s;
+
+void maintain(const fs::path& parent) {
+    try {
+        invoke({}, false, "--prune"s, parent.string());
+    } catch (const std::exception& e) {
+        std::cerr << "rpmbridge: cache maintenance skipped: " << e.what() << '\n';
+    }
+}
 
 void suggest(const Variables& vars, const std::filesystem::path& directory, const Suggestion& options) {
     TemporaryDirectory scratch("/tmp/rpmbridge-suggest-XXXXXX");

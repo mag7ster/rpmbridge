@@ -14,6 +14,7 @@ std::filesystem::path cache_path(const libdnf5::ConfigMain& config, const std::s
 std::string output(const std::filesystem::path& path, bool optional = false);
 
 void snapshot(const std::filesystem::path& root, const std::string& key, const std::filesystem::path& dest);
+void maintain(const std::filesystem::path& parent);
 Variables variables(const libdnf5::Vars& vars);
 
 struct Suggestion {

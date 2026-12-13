@@ -4,11 +4,13 @@
 #include "net/http.h"
 #include "prepare.h"
 #include "profiles/profile.h"
+#include "sandbox.h"
 
 #include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sysexits.h>
 #include <system_error>
 #include <unistd.h>
@@ -31,6 +33,7 @@ int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string mode = argc > 1 ? argv[1] : "";
     try {
+        umask(0077);
         alarm(180);
         limit_resource(RLIMIT_CPU, 120);
         limit_resource(RLIMIT_FSIZE, 2ULL << 30);
@@ -48,7 +51,11 @@ int main(int argc, char** argv) {
             vars = {argv[argc - 2], argv[argc - 1]};
             argc -= 3;
         }
-        if (mode == "--check" && (argc == 3 || argc == 4)) {
+        if (mode == "--prune" && argc == 3) {
+            restrict_writes({argv[2]});
+            core::maintain(argv[2], core::total_budget, "/etc/rpmbridge/sources.d");
+        } else if (mode == "--check" && (argc == 3 || argc == 4)) {
+            restrict_writes({});
             if (argc == 4) {
                 core::profile_dir = argv[3];
             }
@@ -57,6 +64,7 @@ int main(int argc, char** argv) {
             core::validate(cfg);
         } else if (mode == "--suggest" && argc == 9) {
             fs::path root = argv[2];
+            restrict_writes({root});
             auto source = core::from_url(argv[3], argv[4]);
             if (*argv[5]) {
                 source.insert("asset", argv[5]);
@@ -78,6 +86,8 @@ int main(int argc, char** argv) {
             core::prepare(file, root / "cache", core::PrepareMode::suggest,
                           rpmbridge::source_key(text.str(), vars), vars);
         } else if (mode == "--inspect" && argc == 5) {
+            fs::create_directories(argv[3]);
+            restrict_writes({argv[3], fs::path(argv[4]).parent_path()});
             core::prepare(argv[2], argv[3], core::PrepareMode::inspect,
                           rpmbridge::source_key(core::readfile(argv[2]), vars), vars, argv[4]);
         } else if (argc == 5) {
@@ -85,6 +95,8 @@ int main(int argc, char** argv) {
             if (action != "normal" && action != "refresh" && action != "offline") {
                 throw std::invalid_argument("Expected normal, refresh or offline");
             }
+            fs::create_directories(argv[2]);
+            restrict_writes({argv[2]});
             auto policy = action == "normal"    ? core::PrepareMode::normal
                           : action == "offline" ? core::PrepareMode::offline
                                                 : core::PrepareMode::refresh;

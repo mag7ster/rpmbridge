@@ -171,7 +171,7 @@ void probe(Asset& asset, const std::string& header) {
 }
 
 HttpDocument revalidate(const std::string& url, HttpDocument previous) {
-    previous.body = request(url, 8388608, "", 0, nullptr, nullptr, "", &previous);
+    previous.body = request(url, document_limit, "", 0, nullptr, nullptr, "", &previous);
     return previous;
 }
 

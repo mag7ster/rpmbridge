@@ -6,7 +6,7 @@ License: GPL-3.0-or-later AND Apache-2.0 AND BSL-1.0
 Source0: %{name}-%{version}.tar.gz
 BuildRequires: gcc-c++ cmake ninja-build pkgconf-pkg-config
 BuildRequires: dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel
-BuildRequires: libxml2-devel glib2-devel openssl-devel re2-devel tomlplusplus-devel gtest-devel
+BuildRequires: libxml2-devel zlib-devel glib2-devel openssl-devel re2-devel tomlplusplus-devel gtest-devel
 Requires: dnf5
 Requires: /usr/bin/setpriv
 Provides: dnf5-command(rpmbridge)

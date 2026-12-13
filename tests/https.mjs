@@ -1,9 +1,12 @@
 // Run in a disposable Fedora container. Pass an RPM fixture and the prepare executable.
 import assert from 'node:assert/strict';
 import {execFile, execFileSync} from 'node:child_process';
+import {gzipSync, gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {
     existsSync,
+    statfsSync,
+    appendFileSync,
     mkdtempSync,
     readFileSync,
     readdirSync,
@@ -162,7 +165,9 @@ try {
                 repos.push('--repo=rpmbridge-' + id);
             }
             await measure(count + ' cold', ...repos);
+            const coldRequests = requests;
             await measure(count + ' warm', ...repos);
+            assert.equal(requests, coldRequests);
             await measure(count + ' offline', '-C', ...repos);
             await measure(count + ' refresh', '--refresh', ...repos);
         }
@@ -219,6 +224,11 @@ try {
     assert.equal(manifestRequests, 1);
     assert.equal(ranges, 3);
     const generation = readlinkSync(link);
+    const http = cache + '/' + sha(url + '/manifest') + '.http';
+    const compressed = readFileSync(http);
+    const plain = gunzipSync(compressed);
+    assert(plain.toString().startsWith('"release"\n'));
+    writeFileSync(http, plain); // Simulate an existing uncompressed cache.
     const retired = cache + '/repo-retired';
     mkdirSync(retired);
     utimesSync(retired, 1, 1);
@@ -238,6 +248,13 @@ try {
     scenario = 'valid';
     await run('refresh');
     assert.equal(conditional, 2);
+    assert.deepEqual(gunzipSync(readFileSync(http)), plain);
+    for (const damaged of [compressed.subarray(0, -5), gzipSync(Buffer.alloc(9 << 20))]) {
+        writeFileSync(http, damaged);
+        await run('refresh');
+        assert.equal(conditional, 2);
+        assert.deepEqual(gunzipSync(readFileSync(http)), plain);
+    }
     const interrupted = run('refresh');
     interrupt = interrupted.child;
     await assert.rejects(interrupted, {signal : 'SIGKILL'});
@@ -245,6 +262,33 @@ try {
     await run('offline');
     await run('refresh');
     assert(!readdirSync(cache).some(name => name.startsWith('tmp-')));
+    if (process.argv.includes('--disk-full')) {
+        const stats = statfsSync('/dev/shm');
+        assert.equal(stats.type, 0x01021994, 'Expected a private tmpfs');
+        assert(stats.blocks * stats.bsize <= 128 * 1024 * 1024, 'Use a small disposable container /dev/shm');
+        const disk = mkdtempSync('/dev/shm/rpmbridge-');
+        const fill = disk + '/filler';
+        const pointer = disk + '/' + key + '.current';
+        const attempt = mode => promisify(execFile)(prepare, [tmp + '/source.toml', disk, mode, key]);
+        try {
+            await attempt('normal');
+            const before = readlinkSync(pointer);
+            const block = Buffer.alloc(65536);
+            assert.throws(() => {
+                for (let i = 0; i <= stats.blocks * stats.bsize / block.length; i++)
+                    appendFileSync(fill, block);
+            }, {code : 'ENOSPC'});
+            await assert.rejects(attempt('refresh'));
+            assert.equal(readlinkSync(pointer), before);
+            await attempt('offline');
+            rmSync(fill);
+            await attempt('refresh');
+            await attempt('offline');
+            console.log('Full tmpfs, offline reuse and recovery passed');
+        } finally {
+            rmSync(disk, {recursive : true, force : true});
+        }
+    }
     const header = cache + '/' + sha(rpm) + '.header';
     const original = readFileSync(header);
     writeFileSync(header, 'broken');
@@ -289,8 +333,21 @@ try {
         const worker = (...args) => promisify(execFile)(prepare, [...args, '--target', '45', 'x86_64']);
         await worker('--suggest', dir, url + '/a/b', 'forgejo', 'app-*.x86_64.rpm', '', '', '--signed');
         const source = dir + '/source.toml';
-        await worker('--check', source);
         const original = readFileSync(source, 'utf8');
+        const sibling = tmp + '/sibling';
+        const marker = sibling + '/marker';
+        mkdirSync(sibling);
+        writeFileSync(marker, 'unchanged');
+        const result = await worker('--check', source);
+        if (!result.stderr.includes('Landlock ABI 3 unavailable')) {
+            const denied = tmp + '/denied';
+            mkdirSync(denied);
+            symlinkSync(marker, denied + '/source.toml');
+            await assert.rejects(worker('--suggest', denied, url + '/a/b', 'forgejo',
+                                        'app-*.x86_64.rpm', '', '', '--signed'));
+            assert.equal(readFileSync(marker, 'utf8'), 'unchanged');
+            console.log('Landlock denied writes through a symlink outside the workspace');
+        }
         scenario = 'renamed';
         await worker('--inspect', source, dir + '/cache', dir + '/proposal');
         assert.equal(readFileSync(dir + '/proposal', 'utf8'), original.replace('app-*.', 'new-*.'));
@@ -412,6 +469,7 @@ try {
         await command('disable', id);
         await assert.rejects(command('enable', id));
         await command('remove', id);
+        assert(!existsSync(work));
         assert(!existsSync(path) && !existsSync(path + '.disabled'));
         assert.equal(full, 0);
         await command(...unsigned);
@@ -431,6 +489,7 @@ try {
             await install();
         }
         await command('remove', id);
+        assert(!existsSync(work));
         const names = [ 'a', 'b', 'c', 'd', 'e' ].map(suffix => 'fixture-' + process.pid + '-' + suffix);
         for (const name of names) {
             const path = '/etc/rpmbridge/sources.d/' + name + '.toml';
@@ -447,10 +506,13 @@ try {
         files.push(targetPath);
         const query = (...options) => promisify(execFile)('dnf', [...options, '--repo=rpmbridge-' + target, 'repoquery']);
         assert((await query('--releasever=44')).stdout.includes(packageName));
+        assert((await query('--releasever=44')).stdout.includes(packageName));
         assert((await query('--releasever=44', '-C')).stdout.includes(packageName));
+        assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest']);
+        assert((await query('--releasever=44', '--refresh')).stdout.includes(packageName));
         await assert.rejects(query('--releasever=45', '-C'), /No cached metadata/);
         assert((await query('--releasever=45')).stdout.includes(packageName));
-        assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest', '/fc45/x86_64/manifest']);
+        assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest', '/fc44/x86_64/manifest', '/fc45/x86_64/manifest']);
         const offline = 'outage-' + process.pid;
         const offlinePath = '/etc/rpmbridge/sources.d/' + offline + '.toml';
         writeFileSync(offlinePath, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});

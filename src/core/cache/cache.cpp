@@ -4,11 +4,12 @@
 #include "metadata.h"
 #include "net/http.h"
 
+#include <array>
 #include <chrono>
 #include <fstream>
-#include <set>
+#include <memory>
 #include <sys/stat.h>
-#include <vector>
+#include <zlib.h>
 
 namespace rpmbridge::core {
 
@@ -117,69 +118,63 @@ void Cache::publish(const fs::path& dest) const {
     }
     fs::create_symlink(dest, workdir() / "next");
     fs::rename(workdir() / "next", current);
-    prune();
+    trim_source(root, current);
 }
+
+namespace {
+// gzread also understands uncompressed entries from earlier releases.
+HttpDocument cached_document(const fs::path& path) {
+    std::unique_ptr<gzFile_s, decltype(&gzclose)> file(gzopen(path.c_str(), "rb"), gzclose);
+    if (!file) {
+        return {};
+    }
+    std::string saved;
+    std::array<char, 32768> chunk{};
+    for (;;) {
+        int n = gzread(file.get(), chunk.data(), chunk.size());
+        if (n < 0 || saved.size() + n > document_limit + 4097) {
+            return {};
+        }
+        if (!n) {
+            break;
+        }
+        saved.append(chunk.data(), n);
+    }
+    auto pos = saved.find('\n');
+    if (gzclose(file.release()) != Z_OK || pos > 4096 || saved.size() - pos - 1 > document_limit ||
+        saved.substr(0, pos).find_first_of("\r\0", 0, 2) != std::string::npos) {
+        return {};
+    }
+    return {saved.substr(0, pos), saved.substr(pos + 1)};
+}
+
+void store_document(const fs::path& path, const HttpDocument& doc) {
+    std::unique_ptr<gzFile_s, decltype(&gzclose)> file(gzopen(path.c_str(), "wb1"), gzclose);
+    check(file && gzputs(file.get(), doc.etag.c_str()) >= 0 && gzputc(file.get(), '\n') >= 0 &&
+              gzwrite(file.get(), doc.body.data(), doc.body.size()) == static_cast<int>(doc.body.size()) &&
+              gzclose(file.release()) == Z_OK,
+          "Cannot save HTTP cache entry");
+}
+} // namespace
 
 std::string Cache::document(const std::string& url, std::chrono::seconds lifetime) const {
     const auto name = sha(url) + ".http";
     const auto path = root / name;
     HttpDocument old;
-    if (fs::exists(path)) {
-        auto saved = readfile(path);
-        auto pos = saved.find('\n');
-        if (pos != std::string::npos) {
-            old = {saved.substr(0, pos), saved.substr(pos + 1)};
-            if (lifetime > 0s && fs::file_time_type::clock::now() - fs::last_write_time(path) < lifetime) {
-                return old.body;
-            }
+    if (fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path) <= document_limit + 65536) {
+        old = cached_document(path);
+        if (!old.body.empty() && lifetime > 0s &&
+            fs::file_time_type::clock::now() - fs::last_write_time(path) < lifetime) {
+            return old.body;
         }
     }
     auto response = revalidate(url, std::move(old));
     if (lifetime > 0s || !response.etag.empty()) {
-        writefile(workdir() / name, response.etag + "\n" + response.body);
+        store_document(workdir() / name, response);
+    } else {
+        fs::remove(path);
     }
     return std::move(response.body);
-}
-
-void Cache::prune() const {
-    // Each active DNF reader holds a shared lock on this directory.
-    if (FileLock guard{root, FileLock::Mode::try_exclusive}) {
-        std::error_code ec;
-        const auto cutoff = std::chrono::system_clock::now() - std::chrono::days{7};
-        std::set<fs::path> keep;
-        std::vector<fs::path> expired;
-        for (auto it = fs::directory_iterator(root, ec); !ec && it != fs::directory_iterator();
-             it.increment(ec)) {
-            const auto& path = it->path();
-            const auto timestamp = modified(path);
-            if (!timestamp) {
-                continue;
-            }
-            if (path.extension() == ".status" && *timestamp < cutoff &&
-                !fs::exists(root / (path.stem().string() + ".current"))) {
-                fs::remove(path, ec);
-            } else if (path.extension() == ".current") {
-                if (path != current && *timestamp < cutoff) {
-                    fs::remove(path, ec);
-                } else {
-                    keep.insert(fs::read_symlink(path, ec));
-                }
-            } else if (*timestamp < cutoff && (path.extension() == ".header" || path.extension() == ".http" ||
-                                               path.filename().string().starts_with("repo-"))) {
-                expired.push_back(path);
-            }
-            if (ec) {
-                break;
-            }
-        }
-        if (!ec) {
-            for (auto& path : expired) {
-                if (!keep.contains(path)) {
-                    fs::remove_all(path, ec);
-                }
-            }
-        }
-    }
 }
 
 } // namespace rpmbridge::core

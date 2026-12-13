@@ -79,6 +79,11 @@ void publish(const Cache& cache, const std::vector<Package>& packages, const std
         auto staging = cache.workdir() / "repo";
         repository(staging / "repodata", packages);
         writefile(staging / "repomd.sha256", sha(readfile(staging / "repodata/repomd.xml")));
+        std::string headers;
+        for (const auto& pkg : packages) {
+            headers += std::string(pkg->pkgId) + "\n";
+        }
+        writefile(staging / "headers", headers);
         fs::rename(staging, dest);
     }
     cache.publish(dest);

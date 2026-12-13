@@ -180,12 +180,18 @@ void Management::run() {
     } else if (action == "validate") {
         worker::validate(vars, file);
     } else if (action == "check") {
+        FileLock guard(dir, FileLock::Mode::shared);
         worker::inspect(vars, file, cache(id));
+        worker::maintain(cache(id).parent_path());
     } else if (action == "repair") {
         TemporaryDirectory scratch("/tmp/rpmbridge-XXXXXX");
         auto proposal = scratch.path() / "proposal.toml";
         auto original = contents(file);
-        worker::inspect(vars, file, cache(id), proposal);
+        {
+            FileLock guard(dir, FileLock::Mode::shared);
+            worker::inspect(vars, file, cache(id), proposal);
+            worker::maintain(cache(id).parent_path());
+        }
         auto proposed = worker::output(proposal, true);
         if (proposed.empty()) {
             std::cout << "No unambiguous filter change available.\n";
@@ -196,6 +202,16 @@ void Management::run() {
         std::cout << "Remove " << file << "? " << std::flush;
         if (libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
             fs::remove(file);
+            auto root = cache(id);
+            if (fs::is_directory(fs::symlink_status(root))) {
+                // Only the unprivileged worker traverses cache contents.
+                worker::maintain(root.parent_path());
+                std::error_code error;
+                fs::remove(root, error);
+                if (error) {
+                    std::cerr << "Source removed but cache cleanup failed: " << error.message() << '\n';
+                }
+            }
         }
     } else {
         auto dest = action == "enable" ? on : off;
