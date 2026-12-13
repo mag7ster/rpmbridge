@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    strategy:
+    strategy: &native
       fail-fast: false
       matrix:
         include:
@@ -30,9 +30,30 @@ jobs:
           path: RPMS/${{ matrix.arch }}/rpmbridge-[0-9]*.${{ matrix.arch }}.rpm
           if-no-files-found: error
 
+  smoke:
+    needs: build
+    strategy: *native
+    runs-on: ${{ matrix.runner }}
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpm-${{ matrix.arch }}
+      - name: Install RPM and exercise source management offline
+        shell: bash
+        run: |
+          dnf -y --setopt=tsflags= install ./*.${{ matrix.arch }}.rpm
+          rpm -q rpmbridge.${{ matrix.arch }}
+          getent passwd rpmbridge
+          install -m 0644 /usr/share/doc/rpmbridge/examples/github.toml /etc/rpmbridge/sources.d/test.toml
+          dnf -C rpmbridge validate test
+          dnf -q -C rpmbridge list | grep -Fx $'test\tenabled\tUnchecked'
+          dnf -y -C rpmbridge disable test
+          dnf -q -C rpmbridge list | grep -Fx $'test\tdisabled\tUnchecked'
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: smoke
     runs-on: ubuntu-24.04
     permissions:
       contents: write
