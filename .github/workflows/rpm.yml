@@ -1,0 +1,50 @@
+name: RPM
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - uses: actions/checkout@v4
+      - run: dnf install -y ansible-core dnf5-plugins rpm-build tar gzip redhat-rpm-config
+      - run: ansible-playbook packaging/ci.yml -e arch=${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: RPMS/${{ matrix.arch }}/rpmbridge-[0-9]*.${{ matrix.arch }}.rpm
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rpm-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "rpmbridge $GITHUB_REF_NAME" --generate-notes \
+            --notes "Fedora 45. Unsigned RPMs for x86_64 and aarch64." \
+            ./*.x86_64.rpm ./*.aarch64.rpm

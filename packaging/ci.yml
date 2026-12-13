@@ -1,0 +1,60 @@
+- name: Build and test a native Fedora RPM
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    root: "{{ playbook_dir | dirname }}"
+    version: "{{ lookup('file', root + '/CMakeLists.txt') | regex_search('(?<=project\\(rpmbridge VERSION )[0-9.]+') }}"
+    base: "rpmbridge-{{ version }}"
+  environment:
+    LC_ALL: C.UTF-8
+  tasks:
+    - name: Check release tag against CMake
+      ansible.builtin.assert:
+        that:
+          - version | length > 0
+          - lookup('env', 'GITHUB_REF_TYPE') != 'tag' or lookup('env', 'GITHUB_REF_NAME') == 'v' ~ version
+
+    - name: Render the spec for builddep and rpmbuild
+      ansible.builtin.copy:
+        content: "{{ lookup('file', 'rpmbridge.spec') | replace('@PROJECT_VERSION@', version) }}\n"
+        dest: "{{ root }}/rpmbridge.spec"
+        mode: '0644'
+
+    - name: Install build requirements from the spec
+      ansible.builtin.command: dnf -y builddep rpmbridge.spec
+      args:
+        chdir: "{{ root }}"
+
+    - name: Fetch and verify pinned dependencies
+      ansible.builtin.command: cmake -P cmake/dependencies.cmake
+      args:
+        chdir: "{{ root }}"
+
+    - name: Prepare source directory
+      ansible.builtin.file:
+        path: "{{ root }}/SOURCES"
+        state: directory
+        mode: '0755'
+
+    - name: Archive sources and verified dependencies
+      ansible.builtin.command: >-
+        tar czf SOURCES/{{ base }}.tar.gz --transform=s,^,{{ base }}/,
+        CMakeLists.txt LICENSE README.md src profiles cmake packaging .deps examples docs tests
+      args:
+        chdir: "{{ root }}"
+
+    - name: Build binary RPM and run offline CTest through the spec
+      ansible.builtin.command: rpmbuild --define "_topdir {{ root }}" -bb rpmbridge.spec
+      args:
+        chdir: "{{ root }}"
+
+    - name: Verify native package identity
+      ansible.builtin.command: rpm -qp --queryformat "%{NAME}-%{VERSION}.%{ARCH}" {{ item }}
+      loop: "{{ query('fileglob', root + '/RPMS/' + arch + '/rpmbridge-[0-9]*.rpm') }}"
+      register: package
+      failed_when: package.rc != 0 or package.stdout != base ~ '.' ~ arch
+
+    - name: Require exactly one binary package
+      ansible.builtin.assert:
+        that: package.results | length == 1

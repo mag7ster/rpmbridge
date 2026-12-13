@@ -6,32 +6,29 @@ rpmbridge is a DNF5 plugin for installing and updating RPMs from projects that p
 
 The plugin reads RPM headers using HTTP range requests and caches repository metadata locally. DNF resolves dependencies, downloads full packages directly from the source, and verifies them before installation.
 
-## Build and install
+## Install on Fedora 45
 
-Use a C++23 compiler and standard library. From the repository root, run
-
-```sh
-sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config rpm-build \
-    dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel \
-    libxml2-devel zlib-devel glib2-devel openssl-devel re2-devel tomlplusplus-devel gtest-devel
-
-./packaging/build-rpm.sh
-sudo dnf install ./dist/rpmbridge-*.x86_64.rpm
-```
-
-The build script downloads pinned versions of Lexbor and jsoncons, verifies their SHA-256 checksums, and runs the test suite.
-
-## Add a source
-
-Preview the generated configuration, then repeat with `sudo` and omit `--dry-run` to save it.
+Download the [latest release](https://github.com/mag7ster/rpmbridge/releases/latest) for x86_64 or aarch64. The RPMs are unsigned. Compare the SHA-256 with the digest on GitHub before installing.
 
 ```sh
-dnf rpmbridge add https://github.com/owner/project --dry-run
-sudo dnf rpmbridge add https://github.com/owner/project
-dnf rpmbridge list
+gh release download --repo mag7ster/rpmbridge --pattern "*.$(uname -m).rpm" --output rpmbridge.rpm
+sha256sum rpmbridge.rpm
+sudo dnf install ./rpmbridge.rpm
 ```
 
-Use the package name printed by `add` for installation and upgrades. Keep other repositories enabled so DNF can resolve dependencies.
+See [local build instructions](docs/build.md) to build from source.
+
+## Check rpmbridge’s own releases
+
+```sh
+dnf rpmbridge add https://github.com/mag7ster/rpmbridge --dry-run
+sudo dnf rpmbridge add https://github.com/mag7ster/rpmbridge
+sudo dnf rpmbridge check rpmbridge
+```
+
+This tracks releases for your architecture. Signature checks block automatic upgrades from unsigned RPMs. Repeat the manual installation above in a fresh directory to upgrade.
+
+For a signed source, use the package name printed by `add`. Keep other repositories enabled so DNF can resolve dependencies.
 
 ```sh
 sudo dnf install myapp
