@@ -96,3 +96,11 @@ TEST_F(Validation, RejectsInvalidVariableNamesAndValues) {
     EXPECT_THROW(expand_variables(cfg, {"44", "*"}), std::runtime_error);
     EXPECT_THROW(expand_variables(cfg, {}), std::runtime_error);
 }
+
+TEST_F(Validation, RejectsAgeWithoutReleaseTimestamp) {
+    auto cfg = config("direct");
+    cfg.insert("trust", toml::table{{"min_release_age", "5h"}});
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+    cfg["trust"].as_table()->insert_or_assign("min_release_age", 5);
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+}

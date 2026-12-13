@@ -6,6 +6,11 @@ import {
     existsSync,
     mkdtempSync,
     readFileSync,
+    readdirSync,
+    symlinkSync,
+    renameSync,
+    statSync,
+    chmodSync,
     readlinkSync,
     rmSync,
     writeFileSync,
@@ -72,7 +77,12 @@ try {
             if (scenario === 'ambiguous')
                 assets.push(
                     {name : 'app-1.0.x86_64.rpm.sha256sum', browser_download_url : url + '/unavailable'});
-            const releases = [ {tag_name : 'desktop-v1.0', assets} ];
+            const releases = [ {tag_name : 'desktop-v1.0', assets, published_at : '2020-01-01T00:00:00Z'} ];
+            if (scenario === 'delay') {
+                for (const item of assets)
+                    item.digest = 'sha256:' + sha(rpm);
+                releases.unshift({tag_name : 'desktop-v2.0', assets, published_at : new Date().toISOString()});
+            }
             if (['renamed', 'tag', 'multiple', 'gone'].includes(scenario)) {
                 for (const item of assets)
                     item.digest = 'sha256:' + sha(rpm);
@@ -145,6 +155,14 @@ try {
     scenario = 'valid';
     await run('refresh');
     assert.equal(conditional, 2);
+    for (const suffix of ['repomd.xml', '-primary.xml.gz']) {
+        const dir = readlinkSync(link) + '/repodata/';
+        rmSync(dir + readdirSync(dir).find(name => name.endsWith(suffix)));
+        await assert.rejects(run('offline'), /No cached metadata/);
+        await run('normal');
+        assert.notEqual(readlinkSync(link) + '/repodata/', dir);
+        await run('offline');
+    }
     assert.equal(full, 0);
     const fullConfig = cfg + '\n[metadata]\nallow_full_download = true\n';
     const fullPath = tmp + '/fallback.toml';
@@ -190,9 +208,30 @@ try {
         files.push(path, path + '.disabled');
         assert.equal(readFileSync(path, 'utf8').trim(), preview.stdout.trim());
         await assert.rejects(command(...add), /already exists/);
+        chmodSync(path, 0o600);
         await command('validate', id);
         await command('check', id);
+        const work = '/var/cache/rpmbridge/work/rpmbridge-' + id;
+        const uid = Number(execFileSync('id', ['-u', 'rpmbridge']));
+        assert.notEqual(uid, 0);
+        assert.equal(statSync(work).uid, uid);
+        const status = readdirSync(work).filter(name => name.endsWith('.status')).map(name => work + '/' + name)
+            .sort((a,b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+        assert.equal(statSync(status).uid, uid);
+        assert.equal(statSync(path).uid, 0);
+        renameSync(status, status + '.saved');
+        try {
+            symlinkSync(path, status);
+            await assert.rejects(command('list'), /symbolic links/i);
+        } finally {
+            renameSync(status + '.saved', status);
+        }
+        chmodSync(path, 0o644);
         const saved = '# keep me\n' + readFileSync(path, 'utf8');
+        writeFileSync(path, saved + '\n[trust]\nmin_release_age = "72h"\n');
+        scenario = 'delay';
+        assert.match((await command('check', id)).stderr, /Waiting for desktop-v2.0 until/);
+        assert.match((await command('list')).stdout, /Waiting for desktop-v2.0 until/);
         writeFileSync(path, saved);
         scenario = 'renamed';
         const refreshed = await promisify(execFile)('dnf', [ '--refresh', '--repo=rpmbridge-' + id, 'repoquery' ]);

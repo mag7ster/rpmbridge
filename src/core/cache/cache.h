@@ -27,6 +27,7 @@ public:
 
     Cache(const std::filesystem::path& root, const std::string& key);
     Cache(const Cache&) = delete;
+    static bool complete(const std::filesystem::path& repo);
     bool begin(PrepareMode mode);
     std::string document(const std::string& url, std::chrono::seconds lifetime = {}) const;
     void publish(const std::filesystem::path& dest) const;

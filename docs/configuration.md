@@ -143,6 +143,23 @@ The exception applies to release profiles and to direct URLs with an independent
 
 Use sudo for changes. Signature presence does not establish trust. DNF verifies packages during a transaction.
 
+## Minimum release age
+
+To wait three days before offering a release through DNF, add this setting to the source file. If it already has a `[trust]` section, add the key there.
+
+```toml
+[trust]
+min_release_age = "72h"
+```
+
+Use one nonnegative whole number followed by `m` (minutes), `h` (hours), `d` (24-hour days) or `w` (seven days). For example, `"5h"` waits five hours and `"3d"` equals `"72h"`. Omitting the key or setting `"0h"` disables the delay. Signature settings are independent.
+
+GitHub, GitLab and Forgejo profiles support this setting. Custom release profiles need a `published_at` JSONPath returning an ISO 8601 timestamp with a time zone. Direct, JSON, HTML and regex sources reject a nonzero delay.
+
+Discovery selects the first matching release in API order old enough at refresh time. Missing or invalid dates make a release ineligible. If none qualify, rpmbridge reports the source as unavailable. Use `dnf rpmbridge check ID` for current details or `dnf rpmbridge list` for the cached status. Use `dnf --refresh check-upgrade` to refresh before the hourly cache expires.
+
+The delay uses the publisher's release timestamp. Replacing a file in an existing release does not restart the timer. The delay also postpones security fixes.
+
 ## Source diagnostics
 
 `list` reads cached status offline. Root and regular users have separate caches. Run `sudo dnf rpmbridge list` to see the status from system upgrades. An unchecked source has no recorded status for the current configuration and DNF target.
@@ -155,7 +172,7 @@ Run `sudo dnf rpmbridge repair ID` to confirm the displayed change. As with othe
 
 ## Unavailable sources
 
-During metadata preparation, rpmbridge skips an unavailable source for the current DNF operation with a warning. This includes connection failures, timeouts, missing remote files, HTTP 429 and server failures. To require a source, run `dnf --setopt=rpmbridge-myapp.skip_if_unavailable=false upgrade`. Use `dnf rpmbridge check myapp` to diagnose the failure.
+During metadata preparation, rpmbridge skips an unavailable source for the current DNF operation with a warning. This includes connection failures, timeouts, missing remote files, HTTP 429, server failures, malformed release JSON and missing required release fields. To require a source, run `dnf --setopt=rpmbridge-myapp.skip_if_unavailable=false upgrade`. Use `dnf rpmbridge check myapp` to diagnose the failure.
 
 Invalid configurations, failed certificate checks and corrupt metadata still raise errors. A failed refresh does not replace the previous cache. Use `dnf -C` to request cached metadata. DNF handles failures during the actual package download.
 
@@ -169,6 +186,7 @@ The installed profiles in `/usr/share/rpmbridge/profiles/` describe APIs returni
 host = "https://git.example.org"
 path = "/api/v1/repos/{repository}/releases?limit=30&page={page}"
 tag = "$.tag_name"
+published_at = "$.published_at"
 draft = "$.draft"
 prerelease = "$.prerelease"
 assets = "$.assets[*]"

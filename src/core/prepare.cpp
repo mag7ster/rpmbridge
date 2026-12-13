@@ -32,7 +32,7 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     const bool checking = mode == PrepareMode::inspect;
     std::map<std::string, std::string> pages;
     auto read = [&](const std::string& url) {
-        if (!checking) {
+        if (!checking && mode != PrepareMode::suggest) {
             return cache.document(url);
         }
         auto it = pages.find(url);
@@ -115,6 +115,12 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
         state += std::string(report.tag_changed ? "Tag mismatch: " : "Asset mismatch: ") + report.tag +
                  " / " + report.candidates.front();
     }
+    if (!report.delay.empty()) {
+        if (!state.empty()) {
+            state += ", ";
+        }
+        state += report.delay;
+    }
     check(assets.size() <= 100, "Expected at most 100 RPMs");
     cr_package_parser_init();
     cr_xml_dump_init();
@@ -139,7 +145,8 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
         if (!proposal.empty() && fs::exists(proposal)) {
             return;
         }
-        throw SourceUnavailable("No matching RPMs. Check source.asset and source.tag");
+        throw SourceUnavailable(report.delay.empty() ? "No matching RPMs. Check source.asset and source.tag"
+                                                     : report.delay);
     }
     for (auto& asset : assets) {
         if (allow_unsigned) {
@@ -184,16 +191,23 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
             state += "Package name changed from " + previous + " to " + packages.front()->name;
         }
         previous = packages.size() == 1 ? packages.front()->name : "";
-        record(state.empty() ? "OK" : state);
         if (checking) {
+            record(state.empty() ? "OK" : state);
             review_candidates(report, cfg, read, cache, vars, previous, text, proposal);
             return;
         }
     }
     auto dest = root / ("repo-" + sha(identity));
+    if (fs::exists(dest) && !Cache::complete(dest)) {
+        // Keep the damaged generation in place for existing readers.
+        dest += "-" + cache.workdir().filename().string();
+    }
     if (!fs::exists(dest)) {
         repository(cache.workdir() / "repo/repodata", packages);
         fs::rename(cache.workdir() / "repo", dest);
     }
     cache.publish(dest);
+    if (mode != PrepareMode::suggest) {
+        record(state.empty() ? "OK" : state);
+    }
 }

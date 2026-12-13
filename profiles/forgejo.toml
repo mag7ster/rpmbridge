@@ -1,6 +1,7 @@
 host = "https://codeberg.org"
 path = "/api/v1/repos/{repository}/releases?limit=30&page={page}"
 tag = "$.tag_name"
+published_at = "$.published_at"
 draft = "$.draft"
 prerelease = "$.prerelease"
 assets = "$.assets[*]"

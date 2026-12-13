@@ -11,7 +11,7 @@ dnf -q --repo=rpmbridge-github search bitwarden | grep -i bitwarden
 dnf -q --repo=rpmbridge-github repoquery --list bitwarden | grep -Fx /opt/Bitwarden/bitwarden
 dnf -q -C --repo=rpmbridge-github repoquery bitwarden | grep bitwarden
 dnf -q --repo=rpmbridge-test --repo=rpmbridge-github repoquery adns bitwarden
-pointer=(/var/cache/rpmbridge/rpmbridge-test/*.current)
+pointer=(/var/cache/rpmbridge/work/rpmbridge-test/*.current)
 before=$(stat -c %i "${pointer[0]}")
 dnf -q --refresh --repo=rpmbridge-test repoquery adns
 test "$before" != "$(stat -c %i "${pointer[0]}")"

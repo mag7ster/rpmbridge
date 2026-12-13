@@ -1,6 +1,7 @@
 host = "https://gitlab.com"
 path = "/api/v4/projects/{repository_encoded}/releases?per_page=30&page={page}"
 tag = "$.tag_name"
+published_at = "$.released_at"
 assets = "$.assets.links[*]"
 name = "$.name"
 link = "$.url"

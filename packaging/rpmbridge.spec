@@ -1,6 +1,6 @@
 Name: rpmbridge
 Version: 0.2.0
-Release: 1%{?dist}
+Release: 2%{?dist}
 Summary: External RPM sources for DNF5
 License: GPL-3.0-or-later AND Apache-2.0 AND BSL-1.0
 Source0: %{name}-%{version}.tar.gz
@@ -8,6 +8,7 @@ BuildRequires: gcc-c++ cmake ninja-build pkgconf-pkg-config
 BuildRequires: dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel
 BuildRequires: glib2-devel openssl-devel re2-devel tomlplusplus-devel gtest-devel
 Requires: dnf5
+Requires: /usr/bin/setpriv
 Provides: dnf5-command(rpmbridge)
 Provides: bundled(lexbor) = 3.0.0
 Provides: bundled(jsoncons) = 1.10.0
@@ -29,6 +30,9 @@ Native libdnf5 plugin for TOML-defined HTTPS sources with local RPM metadata.
 %ctest
 
 %files
+/usr/lib/sysusers.d/rpmbridge.conf
+%dir /var/cache/rpmbridge
+%dir /var/cache/rpmbridge/work
 %doc README.md docs examples
 %license %{_datadir}/licenses/%{name}
 %config(noreplace) %{_sysconfdir}/dnf/libdnf5-plugins/rpmbridge.conf
@@ -39,6 +43,9 @@ Native libdnf5 plugin for TOML-defined HTTPS sources with local RPM metadata.
 %{_libexecdir}/rpmbridge
 
 %changelog
+* Sun Dec 13 2026 Local build <build@localhost> - 0.2.0-2
+- Run system workers under rpmbridge and support a minimum release age.
+
 * Sun Dec 13 2026 Local build <build@localhost> - 0.2.0-1
 - Native providers and checksums, no Python runtime dependency.
 

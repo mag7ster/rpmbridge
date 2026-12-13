@@ -1,6 +1,7 @@
 host = "https://api.github.com"
 path = "/repos/{repository}/releases?per_page=30&page={page}"
 tag = "$.tag_name"
+published_at = "$.published_at"
 draft = "$.draft"
 prerelease = "$.prerelease"
 assets = "$.assets[*]"

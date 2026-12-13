@@ -1,9 +1,13 @@
 #include "providers.h"
 
+#include "config.h"
+#include "net/http.h"
 #include "profiles/profile.h"
 
 #include <algorithm>
 #include <fnmatch.h>
+#include <format>
+#include <glib.h>
 #include <jsoncons/json.hpp>
 #include <jsoncons_ext/jsonpath/jsonpath.hpp>
 #include <map>
@@ -34,9 +38,10 @@ bool archived(const std::string& body) {
 }
 
 std::vector<Asset> releases(const toml::table& cfg, const std::string& provider, const Document& read,
-                            Diagnostics* report) {
+                            Diagnostics* report, std::chrono::sys_seconds now) {
     auto src = cfg["source"];
     auto p = profile(provider);
+    auto age = min_release_age(cfg);
     auto repo = src["repository"].value_or(std::string{});
     auto url = src["host"].value_or(p["host"].value_or(std::string{})) + p["path"].value_or(std::string{});
     url = expand(expand(url, "{repository}", repo), "{repository_encoded}", encode(repo));
@@ -55,7 +60,9 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             if (!values.empty() && !values.at(0).is_null()) {
                 auto& value = values.at(0);
                 if (key == "tag" || key == "name" || key == "link") {
-                    check(value.is_string(), "Expected string for profile." + key);
+                    if (!value.is_string()) {
+                        throw SourceUnavailable("Expected string for profile." + key);
+                    }
                     auto text = value.as<std::string>();
                     check(!text.empty() && text.size() <= 8192 &&
                               text.find_first_of("\x7f") == std::string::npos &&
@@ -65,7 +72,9 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                 return value;
             }
         }
-        check(key != "name" && key != "link" && key != "tag", "Missing profile." + key + " in release API");
+        if (key == "name" || key == "link" || key == "tag") {
+            throw SourceUnavailable("Missing profile." + key + " in release API");
+        }
         return json(jsoncons::null_type{});
     };
     std::string previous;
@@ -74,13 +83,23 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
         if (raw == previous) {
             break;
         }
-        auto rows = json::parse(raw);
-        check(rows.is_array(), "Expected release array");
+        json rows;
+        try {
+            rows = json::parse(raw);
+        } catch (const jsoncons::ser_error&) {
+            throw SourceUnavailable("Invalid release API JSON");
+        }
+        if (!rows.is_array()) {
+            throw SourceUnavailable("Expected release array");
+        }
         if (rows.empty()) {
             break;
         }
         for (auto& release : rows.array_range()) {
             auto draft = field(release, "draft"), pre = field(release, "prerelease");
+            if ((!draft.is_null() && !draft.is_bool()) || (!pre.is_null() && !pre.is_bool())) {
+                throw SourceUnavailable("Expected boolean release flags");
+            }
             if ((!draft.is_null() && draft.as<bool>()) ||
                 (!include_prereleases && !pre.is_null() && pre.as<bool>())) {
                 continue;
@@ -120,6 +139,31 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             if (report && report->tag == version) {
                 report->tag.clear();
                 report->candidates.clear();
+            }
+            if (age.count()) {
+                auto date = field(release, "published_at");
+                auto text = date.is_string() ? date.as<std::string>() : "";
+                std::unique_ptr<GDateTime, decltype(&g_date_time_unref)> published{
+                    text.contains('\0') ? nullptr : g_date_time_new_from_iso8601(text.c_str(), nullptr),
+                    g_date_time_unref};
+                if (!published) {
+                    if (report && report->delay.empty()) {
+                        report->delay = "Invalid publication date for " + version;
+                    }
+                    continue;
+                }
+                auto eligible =
+                    std::chrono::sys_seconds{std::chrono::seconds(g_date_time_to_unix(published.get()))} +
+                    age;
+                if (g_date_time_get_microsecond(published.get())) {
+                    eligible += std::chrono::seconds(1);
+                }
+                if (eligible > now) {
+                    if (report && report->delay.empty()) {
+                        report->delay = std::format("Waiting for {} until {:%F %T} UTC", version, eligible);
+                    }
+                    continue;
+                }
             }
             check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
             if (!cfg["checksum"]["provider"] &&
@@ -162,7 +206,8 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
     return {};
 }
 
-std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagnostics* report) {
+std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagnostics* report,
+                            std::chrono::sys_seconds now) {
     auto src = cfg["source"];
     auto provider = src["provider"].value_or(std::string{});
     auto url = src["url"].value_or(std::string{});
@@ -171,7 +216,7 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagno
     if (provider == "direct") {
         result.push_back({url, "", 0});
     } else if (provider != "json" && provider != "html" && provider != "regex") {
-        result = releases(cfg, provider, read, report);
+        result = releases(cfg, provider, read, report, now);
     } else {
         auto body = read(url);
         auto link = [&](const std::string& value) { return resolve(url, expand(pattern, "{url}", value)); };

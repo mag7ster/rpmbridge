@@ -212,3 +212,61 @@ TEST_F(Discovery, RequiresBooleanArchiveFlag) {
     EXPECT_THROW(archived(R"({"archived":"false"})"), runtime_error);
     EXPECT_THROW(archived("{}"), runtime_error);
 }
+
+TEST_F(ReleaseChecksums, RejectsGlobThatAlsoMatchesForeignArchitecture) {
+    auto data = fixture("api/architectures.json");
+    data.erase(data.find(".x86_64"), 7);
+    replies[api] = data;
+    EXPECT_THROW(suggest(cfg, read, "x86_64"), runtime_error);
+}
+
+TEST_F(ReleaseChecksums, MinimumAge) {
+    using namespace chrono;
+    auto now = sys_days{2026y / January / 4};
+    replies[api] =
+        R"([{"tag_name":"v2","published_at":"2026-01-01T01:00:00+01:00","assets":[{"name":"app.rpm","browser_download_url":"https://example.org/new.rpm","size":123}]},
+                       {"tag_name":"v1","published_at":"2025-01-01T00:00:00Z","assets":[{"name":"app.rpm","browser_download_url":"https://example.org/old.rpm","size":123}]}])";
+    cfg.insert("trust", toml::table{{"min_release_age", "72h"}});
+    validate(cfg);
+    Diagnostics report;
+    EXPECT_EQ(discover(cfg, read, &report, now - 1s).at(0).tag, "v1");
+    EXPECT_TRUE(report.delay.contains("v2"));
+    EXPECT_EQ(discover(cfg, read, nullptr, now).at(0).tag, "v2");
+    auto& age = cfg["trust"]["min_release_age"].as_string()->get();
+    age = "3d";
+    EXPECT_EQ(min_release_age(cfg), 72h);
+    age = "5h";
+    EXPECT_EQ(min_release_age(cfg), 5h);
+    for (auto invalid : {"-3d", "1.5d", "72", "1h30m", "x", "18446744073709551615w"}) {
+        age = invalid;
+        EXPECT_THROW(validate(cfg), runtime_error);
+    }
+    age = "1w";
+    replies[api] = fixture("api/architectures.json");
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=2"] = "[]";
+    EXPECT_TRUE(discover(cfg, read, nullptr, now).empty());
+    age = "0m";
+    EXPECT_FALSE(discover(cfg, read, nullptr, now).empty());
+}
+
+TEST_F(ReleaseChecksums, InvalidReleaseResponseIsUnavailable) {
+    for (auto body : {"<html>", "{}", "[{}]"}) {
+        replies[api] = body;
+        EXPECT_THROW(discover(cfg, read), SourceUnavailable);
+    }
+}
+
+TEST_F(ReleaseChecksums, NoEligibleRelease) {
+    using namespace chrono;
+    auto now = sys_days{2026y / January / 4};
+    cfg.insert("trust", toml::table{{"min_release_age", "30m"}});
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=2"] = "[]";
+    for (auto date : {"bad", "2026-01-03T23:30:00.001Z", "2026-01-05T00:00:00Z"}) {
+        replies[api] =
+            string(R"([{"tag_name":"v1","published_at":")") + date +
+            R"(","assets":[{"name":"app.rpm","browser_download_url":"https://example.org/app.rpm"}]}])";
+        Diagnostics report;
+        EXPECT_TRUE(discover(cfg, read, &report, now).empty());
+        EXPECT_FALSE(report.delay.empty());
+    }
+}

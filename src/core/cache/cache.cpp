@@ -1,6 +1,7 @@
 #include "cache.h"
 
 #include "hash.h"
+#include "metadata.h"
 #include "net/http.h"
 
 #include <chrono>
@@ -42,9 +43,24 @@ static std::optional<std::chrono::sys_seconds> modified(const fs::path& path) {
     return std::chrono::sys_seconds{std::chrono::seconds(st.st_mtime)};
 }
 
+bool Cache::complete(const fs::path& repo) {
+    auto dir = repo / "repodata";
+    if (!fs::is_regular_file(dir / "repomd.xml")) {
+        return false;
+    }
+    auto index = readfile(dir / "repomd.xml");
+    for (const auto& name : metadata_files(index)) {
+        if (name.empty() || !fs::is_regular_file(dir / name) || fs::is_empty(dir / name) ||
+            !name.starts_with(sha(readfile(dir / name)))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Cache::begin(PrepareMode mode) {
     const auto timestamp = modified(current);
-    if (timestamp && fs::exists(current / "repodata/repomd.xml") &&
+    if (timestamp && complete(current) &&
         (mode == PrepareMode::offline ||
          (mode == PrepareMode::normal && std::chrono::system_clock::now() - *timestamp < 1h))) {
         return false;

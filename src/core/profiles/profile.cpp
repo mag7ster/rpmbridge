@@ -19,8 +19,9 @@ toml::table profile(std::string id) {
     check(std::filesystem::is_regular_file(file),
           "Unknown release profile " + id + " (see /etc/rpmbridge/profiles.d)");
     auto p = toml::parse_file(file.string());
-    static const std::set<std::string> keys = {"host",  "path",       "tag",  "assets", "name",   "link",
-                                               "draft", "prerelease", "size", "digest", "project"};
+    static const std::set<std::string> keys = {"host", "path",   "tag",     "assets",
+                                               "name", "link",   "draft",   "prerelease",
+                                               "size", "digest", "project", "published_at"};
     for (auto& [key, node] : p) {
         auto value = node.value_or(std::string{});
         check(keys.contains(std::string(key.str())) && !value.empty() &&

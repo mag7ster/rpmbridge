@@ -8,11 +8,19 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 - `src/dnf/commands/` implements the native DNF5 command plugin. Management commands mark the current DNF session in `pre_configure` so broken sources cannot block repairs. They delegate parsing, discovery and RPM inspection to the same worker as the automatic plugin.
 - `src/core/profiles/` loads release mappings from TOML. `src/core/discovery/` suggests source globs. Never enable unsigned RPMs or full downloads automatically.
 - `src/dnf/plugin.cpp` registers repositories in `post_base_setup` so CLI filters work. In `repos_configured`, it starts up to four workers and applies their results on the DNF thread. DNF owns dependency solving, full package downloads, signature checks and transactions.
-- `src/worker/main.cpp` handles worker arguments, exit codes and exceptions. `src/core/prepare.cpp` coordinates one source. The worker isolates parser failures but runs with the caller's privileges.
+- `src/worker/main.cpp` handles worker arguments, exit codes and exceptions. `src/core/prepare.cpp` coordinates one source. Root sessions launch the worker under the rpmbridge system account. Regular users retain their own UID and cache.
 - `src/core/config/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/core/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
 - `src/core/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/core/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
 - `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Refresh revalidates documents with ETags and reuses headers by SHA-256.
 - Cleanup runs after publication, skips active DNF readers, and retires unused generations, headers, HTTP documents and obsolete configuration pointers after seven days. The current generation is retained. An interrupted worker leaves staging files for the next refresh.
+
+## Worker privileges
+
+The RPM installs a sysusers.d definition and requires `/usr/bin/setpriv`. Both DNF plugins use the same launcher. Root sessions clear supplementary groups, set the account UID and GID and request no new privileges before executing the worker. Missing credentials or launch errors abort the operation. Running the standalone test executable directly bypasses the plugin launcher.
+
+The plugin shares a temporary group-readable copy of the source file. System workers share one UID and use per-source directories under `/var/cache/rpmbridge/work`. Existing root-owned caches stay in place. Run `sudo dnf makecache` after upgrading before using offline mode. Local profile overrides must be readable by the worker.
+
+DNF reads a private snapshot of the index and three metadata files. The client checks the generation path and opens regular files without following symlinks, with a 64 MiB limit per file. The snapshot outlives repository loading. Treat the worker's generated metadata as external input. UID separation does not isolate sources from one another or authenticate the publisher.
 
 ## C++ conventions
 

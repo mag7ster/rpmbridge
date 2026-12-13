@@ -40,6 +40,10 @@ Asset suggest(toml::table& cfg, const Document& read, const std::string& arch) {
     }
     checksum(item, cfg, read);
     check(!item.digest.empty(), "No release SHA-256. Supply --checksum-url or configure [checksum] manually");
+    auto matches = discover(cfg, read);
+    check(matches.size() == 1 && matches.front().url == item.url && matches.front().tag == item.tag &&
+              matches.front().digest == item.digest,
+          "Ambiguous generated filters. Specify --asset and --tag");
     return item;
 }
 

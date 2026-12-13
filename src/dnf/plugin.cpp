@@ -1,6 +1,7 @@
 #include "hash.h"
 #include "lock.h"
 #include "run.h"
+#include "temporary_directory.h"
 
 #include <array>
 #include <deque>
@@ -28,7 +29,7 @@ static std::exception_ptr last_error;
 class Rpmbridge final : public plugin::IPlugin {
     std::map<fs::path, repo::RepoWeakPtr> sources;
 
-    std::vector<FileLock> readers;
+    std::deque<TemporaryDirectory> snapshots;
 
 public:
     using IPlugin::IPlugin;
@@ -109,8 +110,10 @@ public:
                 job.repo->disable();
                 return;
             }
-            readers.emplace_back(job.root, FileLock::Mode::shared);
-            auto dest = fs::canonical(job.root / (job.key + ".current"));
+            FileLock reader(job.root, FileLock::Mode::shared);
+            auto& snapshot = snapshots.emplace_back("/tmp/rpmbridge-repo-XXXXXX");
+            worker::snapshot(job.root, job.key, snapshot.path());
+            auto dest = snapshot.path();
             auto& options = job.repo->get_config();
             if (job.allow_unsigned) {
                 options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
@@ -125,7 +128,7 @@ public:
             auto& cfg = repo->get_config();
             auto& main = get_base().get_config();
             auto root =
-                (geteuid() == 0 ? fs::path("/var/cache/rpmbridge")
+                (geteuid() == 0 ? fs::path("/var/cache/rpmbridge/work")
                                 : fs::absolute(main.get_cachedir_option().get_value()) / "rpmbridge") /
                 repo->get_id();
             try {

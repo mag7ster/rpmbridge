@@ -12,8 +12,10 @@
 #include <libdnf5/conf/vars.hpp>
 #include <optional>
 #include <regex>
+#include <sstream>
 #include <sys/stat.h>
 #include <system_error>
+#include <toml++/toml.hpp>
 
 namespace fs = std::filesystem;
 
@@ -29,7 +31,7 @@ void Management::run() {
     }
     const auto vars = worker::variables(*get_context().get_base().get_vars());
     auto cache = [&](const std::string& id) {
-        return (geteuid() == 0 ? fs::path("/var/cache/rpmbridge")
+        return (geteuid() == 0 ? fs::path("/var/cache/rpmbridge/work")
                                : fs::absolute(config.get_cachedir_option().get_value()) / "rpmbridge") /
                ("rpmbridge-" + id);
     };
@@ -52,7 +54,7 @@ void Management::run() {
                 std::string state;
                 if (!entry.is_symlink() && entry.is_regular_file()) {
                     auto key = source_key(contents(entry.path()), vars);
-                    std::ifstream input(cache(id) / (key + ".status"));
+                    std::istringstream input(worker::output(cache(id) / (key + ".status"), true));
                     std::getline(input, state);
                 }
                 std::cout << id << "\t" << (off ? "disabled" : "enabled") << '\t'
@@ -78,7 +80,13 @@ void Management::run() {
             !std::regex_match(package_name, std::regex("[A-Za-z0-9_][A-Za-z0-9_.+-]*"))) {
             throw std::runtime_error("Invalid source ID or RPM package name");
         }
-        std::cout << std::ifstream(tmp->path() / "source.toml").rdbuf() << std::flush;
+        auto generated = contents(tmp->path() / "source.toml");
+        auto suggestion = toml::parse(generated);
+        if (suggestion["trust"]["allow_unsigned"].value_or(false) != allow_unsigned->get_value() ||
+            suggestion.contains("metadata")) {
+            throw std::runtime_error("Unexpected trust or download policy in worker output");
+        }
+        std::cout << generated << std::flush;
         if (dry->get_value()) {
             return;
         }
@@ -132,9 +140,24 @@ void Management::run() {
         auto proposal = scratch.path() / "proposal.toml";
         auto original = contents(file);
         worker::inspect(vars, file, cache(id), proposal);
-        if (!fs::exists(proposal)) {
+        auto proposed = worker::output(proposal, true);
+        if (proposed.empty()) {
             std::cout << "No unambiguous filter change available.\n";
             return;
+        }
+        auto before = toml::parse(original);
+        auto after = toml::parse(proposed);
+        bool filter_only = false;
+        for (auto key : {"asset", "tag"}) {
+            auto expected = before;
+            if (auto* filter = after["source"][key].as_string();
+                filter && expected["source"][key].is_string()) {
+                expected["source"].as_table()->insert_or_assign(key, filter->get());
+                filter_only |= expected == after;
+            }
+        }
+        if (!filter_only) {
+            throw std::runtime_error("Unexpected changes in worker proposal");
         }
         if (dry->get_value()) {
             return;
@@ -149,7 +172,11 @@ void Management::run() {
         }
         TemporaryDirectory staging(dir / ".repair-XXXXXX");
         auto next = staging.path() / "source.toml";
-        fs::copy_file(proposal, next);
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(next);
+        out << proposed;
+        out.close();
         fs::permissions(next, fs::status(file).permissions());
         fs::rename(next, file);
     } else if (action == "remove") {

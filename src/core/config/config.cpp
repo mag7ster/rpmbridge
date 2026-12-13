@@ -3,10 +3,30 @@
 #include "profiles/profile.h"
 #include "providers/providers.h"
 
+#include <charconv>
 #include <map>
 #include <re2/re2.h>
 #include <regex>
 #include <set>
+
+std::chrono::seconds min_release_age(const toml::table& cfg) {
+    auto field = cfg["trust"]["min_release_age"];
+    if (!field) {
+        return {};
+    }
+    auto value = field.value_or(std::string{});
+    constexpr auto message = "Expected trust.min_release_age like '30m', '5h', '3d' or '2w'";
+    check(value.size() >= 2, message);
+    auto end = value.data() + value.size() - 1;
+    uint64_t count{};
+    auto [pos, error] = std::from_chars(value.data(), end, count);
+    int unit = *end == 'm' ? 60 : *end == 'h' ? 3600 : *end == 'd' ? 86400 : *end == 'w' ? 604800 : 0;
+    constexpr auto max_age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::years(9999));
+    check(error == std::errc{} && pos == end && unit &&
+              count <= static_cast<uint64_t>(max_age.count()) / unit,
+          message);
+    return std::chrono::seconds(count * unit);
+}
 
 void validate(const toml::table& cfg) {
     using Keys = std::set<std::string>;
@@ -22,8 +42,11 @@ void validate(const toml::table& cfg) {
     bool release = !sources.contains(src);
     const Keys release_keys = {"host", "repository", "asset", "tag"};
     const auto& fields = release ? release_keys : sources.at(src);
+    auto age = min_release_age(cfg);
+    check(!age.count() || release, "trust.min_release_age requires a release provider");
     if (release) {
         auto release_profile = profile(src);
+        check(!age.count() || release_profile.contains("published_at"), "Profile has no published_at field");
         if (cfg["source"]["include_prereleases"]) {
             check(
                 release_profile.contains("prerelease"),
@@ -42,6 +65,9 @@ void validate(const toml::table& cfg) {
         for (auto& [field, value] : *node.as_table()) {
             std::string k(field.str());
             bool ok = false;
+            if (table == "trust" && k == "min_release_age") {
+                continue;
+            }
             if (table == "metadata" || table == "trust") {
                 ok = value.is_boolean() && k == (table == "trust" ? "allow_unsigned" : "allow_full_download");
             } else if (release && table == "source" && k == "include_prereleases") {
