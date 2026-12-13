@@ -10,18 +10,28 @@ Tested on Fedora 45 (x86_64). From the repository root, run
 
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config rpm-build \
-    libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel \
+    dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel \
     openssl-devel re2-devel tomlplusplus-devel
 
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/dnf5-external-rpm-*.x86_64.rpm
+sudo dnf install ./dist/rpmbridge-*.x86_64.rpm
 ```
 
 The build script downloads pinned versions of Lexbor and jsoncons, verifies their SHA-256 checksums, and runs the test suite.
 
 ## Add a source
 
-Create `/etc/dnf/external-rpm.d/myapp.toml`. Replace `owner/project` and the asset pattern with the upstream repository and RPM filename pattern.
+Preview the generated configuration, then repeat with `sudo` and omit `--dry-run` to save it.
+
+```sh
+dnf rpmbridge add https://github.com/owner/project --dry-run
+sudo dnf rpmbridge add https://github.com/owner/project
+dnf rpmbridge list
+```
+
+For multiple builds, select an asset with `--asset 'myapp-*.x86_64.rpm'`. Use `--provider gitlab` or `--provider forgejo` for self-hosted instances. GitHub, GitLab.com, Codeberg and Gitea.com are detected by URL.
+
+You can also write `/etc/rpmbridge/sources.d/myapp.toml` directly.
 
 ```toml
 [source]
@@ -35,12 +45,12 @@ See the [configuration reference](docs/configuration.md) for all providers and c
 The filename determines the DNF repository ID. Use `--repo` to see which packages the source provides. Leave other repositories enabled during installation so DNF can find dependencies.
 
 ```sh
-dnf --repo=external-myapp repoquery
+dnf --repo=rpmbridge-myapp repoquery
 sudo dnf install myapp
 sudo dnf upgrade myapp
 ```
 
-Use `dnf --refresh check-upgrade` to check for new releases before the one-hour cache expires. Remove the TOML file to stop tracking a source.
+Use `dnf --refresh check-upgrade` to check for new releases before the one-hour cache expires. Use `sudo dnf rpmbridge disable myapp` to stop tracking a source.
 
 ## Security
 

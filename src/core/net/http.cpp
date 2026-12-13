@@ -48,7 +48,7 @@ static string request(const string &url, size_t limit, string range, uint64_t to
         set(CURLOPT_HTTPHEADER, headers.get());
     }
     set(CURLOPT_URL, url.c_str());
-    set(CURLOPT_USERAGENT, "dnf5-external-rpm/0.2");
+    set(CURLOPT_USERAGENT, "rpmbridge/0.2");
     set(CURLOPT_FOLLOWLOCATION, 1L);
     set(CURLOPT_MAXREDIRS, 6L);
     set(CURLOPT_PROTOCOLS_STR, "https");

@@ -1,3 +1,4 @@
+#include "profiles/profile.hpp"
 #include "config.hpp"
 #include "providers/providers.hpp"
 #include <re2/re2.h>
@@ -8,10 +9,7 @@ using namespace std;
 void validate(const toml::table &cfg) {
     using Keys = set<string>;
     static const map<string, Keys> sources = {
-        {"github", {"repository", "asset", "tag"}},
         {"direct", {"url"}},
-        {"forgejo", {"host", "repository", "asset", "tag"}},
-        {"gitlab", {"host", "repository", "asset", "tag"}},
         {"html", {"url", "selector", "attribute", "template", "asset"}},
         {"regex", {"url", "regex", "template", "asset"}},
         {"json", {"url", "items", "link", "digest", "size_path", "template"}}};
@@ -19,8 +17,11 @@ void validate(const toml::table &cfg) {
         {"config", {"sha256"}}, {"api", {}}, {"file", {"checksum_url", "regex"}}, {"header", {"header"}}};
     auto src = cfg["source"]["provider"].value_or(string{});
     auto sum = cfg["checksum"]["provider"].value_or(string("api"));
-    check(sources.contains(src),
-          "Set source.provider to github, direct, gitlab, forgejo, html, json or regex");
+    bool release = !sources.contains(src);
+    const Keys release_keys = {"host", "repository", "asset", "tag"};
+    const auto &fields = release ? release_keys : sources.at(src);
+    if (release)
+        profile(src);
     check(sums.contains(sum), "Set checksum.provider to api, config, file or header");
     for (auto &[key, node] : cfg) {
         string table(key.str());
@@ -40,13 +41,13 @@ void validate(const toml::table &cfg) {
             else
                 ok = value.is_string() && !value.as_string()->get().empty() &&
                      value.as_string()->get().find('\0') == string::npos &&
-                     (k == "provider" || (table == "source" ? sources.at(src) : sums.at(sum)).contains(k));
+                     (k == "provider" || (table == "source" ? fields : sums.at(sum)).contains(k));
             check(ok, "Invalid or unknown " + table + "." + k);
         }
     }
     auto need = [&](string t, string k) { check(cfg[t][k].is_string(), "Set " + t + "." + k); };
-    need("source", sources.at(src).contains("repository") ? "repository" : "url");
-    if (src == "forgejo")
+    need("source", fields.contains("repository") ? "repository" : "url");
+    if (src == "gitea" || src == "forgejo")
         need("source", "host");
     if (src == "html")
         need("source", "selector");
@@ -59,14 +60,19 @@ void validate(const toml::table &cfg) {
     if (sum == "file")
         need("checksum", "checksum_url");
     if (auto repo = cfg["source"]["repository"].value<string>()) {
-        auto pattern =
-            src == "gitlab" ? "[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+" : "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+        auto pattern = src != "github" && src != "forgejo" && src != "codeberg" && src != "gitea"
+                           ? "[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+"
+                           : "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+        check(!regex_search(*repo, regex("(^|/)[.]{1,2}(/|$)")), "Invalid repository component");
         check(regex_match(*repo, regex(pattern)), "Expected source.repository = owner/project");
     }
     for (auto key : {"url", "host"})
         if (auto url = cfg["source"][key].value<string>()) {
             check(url->starts_with("https://") && url->find_first_of(" \r\n\t") == string::npos,
                   string("Expected HTTPS source.") + key);
+            if (string_view(key) == "host")
+                check(regex_match(*url, regex("https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9_-]+)*")),
+                      "Expected HTTPS API host without trailing slash");
             resolve(*url, *url);
         }
     for (auto section : {"source", "checksum"})

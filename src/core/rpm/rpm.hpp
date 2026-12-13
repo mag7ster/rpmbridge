@@ -10,5 +10,5 @@
 
 class Cache;
 using Package = std::unique_ptr<cr_Package, decltype(&cr_package_free)>;
-Package package(Asset asset, const Cache &cache, bool full);
+Package package(Asset asset, const Cache &cache, bool full, bool inspect);
 void repository(const std::filesystem::path &dir, const std::vector<Package> &packages);

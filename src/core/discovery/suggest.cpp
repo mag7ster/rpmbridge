@@ -1,0 +1,48 @@
+#include "suggest.hpp"
+#include <regex>
+using namespace std;
+
+Asset suggest(toml::table &cfg, const Document &read, const string &arch) {
+    auto &source = *cfg["source"].as_table();
+    auto candidates = releases(cfg, source["provider"].value_or(string{}), read);
+    check(!candidates.empty(), "No RPM found. Check --tag and --asset");
+    if (!source.contains("asset")) {
+        static const regex other("(^|[._-])(x86_64|amd64|arm64|aarch64|i[3-6]86|ppc64le|s390x|riscv64|src|"
+                                 "nosrc|debuginfo|debugsource)(?=[._-]|$)");
+        erase_if(candidates, [&](const Asset &a) {
+            for (sregex_iterator it(a.name.begin(), a.name.end(), other), end; it != end; ++it) {
+                auto token = (*it)[2].str();
+                if (token != arch && !(arch == "x86_64" && token == "amd64") &&
+                    !(arch == "aarch64" && token == "arm64"))
+                    return true;
+            }
+            return false;
+        });
+    }
+    check(!candidates.empty(), "No native RPM found. Specify --asset");
+    if (candidates.size() != 1) {
+        string names;
+        for (auto &a : candidates)
+            if (names.size() < 1024)
+                names += " " + a.name;
+        throw runtime_error("Multiple RPMs. Select one with --asset:" + names);
+    }
+    auto item = candidates.front();
+    auto glob = [](string name, bool tag) {
+        check(name.find_first_of("*?[\\\r\n") == string::npos,
+              "Unusual filename or tag. Specify globs manually");
+        smatch m;
+        if (regex_search(name, m, regex("[0-9]+([.][0-9]+)+(-[0-9]+)?")))
+            name.replace(m.position(), tag ? string::npos : m.length(), "*");
+        else if (tag && regex_search(name, m, regex("[0-9]+$")))
+            name.replace(m.position(), string::npos, "*");
+        return name;
+    };
+    if (!source.contains("asset"))
+        source.insert("asset", glob(item.name, false));
+    if (!source.contains("tag"))
+        source.insert("tag", glob(item.tag, true));
+    checksum(item, cfg, read);
+    check(!item.digest.empty(), "No release SHA-256. Supply --checksum-url or configure [checksum] manually");
+    return item;
+}

@@ -1,0 +1,15 @@
+Checks: >
+  -*,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-suspicious-semicolon,
+  bugprone-unused-return-value,
+  performance-unnecessary-copy-initialization,
+  performance-for-range-copy,
+  modernize-use-nullptr,
+  modernize-use-override,
+  readability-container-size-empty
+HeaderFilterRegex: '(^|/)(src|tests)/'
+FormatStyle: file

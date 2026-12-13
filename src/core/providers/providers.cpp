@@ -1,7 +1,9 @@
+#include "profiles/profile.hpp"
 #include "providers.hpp"
 #include <jsoncons/json.hpp>
 #include <jsoncons_ext/jsonpath/jsonpath.hpp>
 #include <fnmatch.h>
+#include <algorithm>
 
 #include <re2/re2.h>
 using namespace std;
@@ -10,32 +12,44 @@ void validate_paths(const toml::table &cfg) {
     for (auto key : {"items", "link", "digest", "size_path"})
         if (auto path = cfg["source"][key].value<string>()) {
             try {
-                jsoncons::jsonpath::make_expression<json>(*path);
+                validate_expression(*path);
             } catch (const exception &e) {
                 throw runtime_error(string("Invalid source.") + key + " JSONPath: " + e.what());
             }
         }
 }
-static string field(const json &obj, const string &key) {
-    return obj.contains(key) && !obj.at(key).is_null() ? obj.at(key).as<string>() : "";
-}
-static vector<Asset> releases(const toml::table &cfg, const string &provider, const Document &read) {
+void validate_expression(const string &path) { jsoncons::jsonpath::make_expression<json>(path); }
+vector<Asset> releases(const toml::table &cfg, const string &provider, const Document &read) {
     auto src = cfg["source"];
+    auto p = profile(provider);
     auto repo = src["repository"].value_or(string{});
-
-    auto host = src["host"].value_or(string("https://gitlab.com"));
+    auto url = src["host"].value_or(p["host"].value_or(string{})) + p["path"].value_or(string{});
+    url = expand(expand(url, "{repository}", repo), "{repository_encoded}", encode(repo));
     auto tag = src["tag"].value_or(string("*"));
     auto asset = src["asset"].value_or(string("*.rpm"));
-    string url;
-    if (provider == "github")
-        url = "https://api.github.com/repos/" + repo + "/releases?per_page=30";
-    else if (provider == "gitlab")
-        url = host + "/api/v4/projects/" + encode(repo) + "/releases?per_page=30";
-    else
-        url = host + "/api/v1/repos/" + repo + "/releases?limit=30";
+    auto field = [&](const json &row, const string &key) {
+        if (p.contains(key)) {
+            auto values = jsoncons::jsonpath::json_query(row, p[key].value_or(string{}));
+            check(values.size() <= 1, "Multiple matches for profile." + key);
+            if (!values.empty() && !values.at(0).is_null()) {
+                auto &value = values.at(0);
+                if (key == "tag" || key == "name" || key == "link") {
+                    check(value.is_string(), "Expected string for profile." + key);
+                    auto text = value.as<string>();
+                    check(!text.empty() && text.size() <= 8192 &&
+                              text.find_first_of("\x7f") == string::npos &&
+                              none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32; }),
+                          "Invalid release field " + key);
+                }
+                return value;
+            }
+        }
+        check(key != "name" && key != "link" && key != "tag", "Missing profile." + key + " in release API");
+        return json(jsoncons::null_type{});
+    };
     string previous;
-    for (int page = 1; page <= 10; page++) {
-        auto raw = read(url + "&page=" + to_string(page));
+    for (int page = 1; page <= 10; ++page) {
+        auto raw = read(expand(url, "{page}", to_string(page)));
         if (raw == previous)
             break;
         auto rows = json::parse(raw);
@@ -43,29 +57,31 @@ static vector<Asset> releases(const toml::table &cfg, const string &provider, co
         if (rows.empty())
             break;
         for (auto &release : rows.array_range()) {
-            if (release.get_value_or<bool>("draft", false) ||
-                release.get_value_or<bool>("prerelease", false) ||
-                fnmatch(tag.c_str(), field(release, "tag_name").c_str(), 0))
+            auto version = field(release, "tag").as<string>();
+            auto draft = field(release, "draft"), pre = field(release, "prerelease");
+            if ((!draft.is_null() && draft.as<bool>()) || (!pre.is_null() && pre.as<bool>()) ||
+                fnmatch(tag.c_str(), version.c_str(), 0))
                 continue;
-            auto &assets = release.at("assets");
-            auto &links = provider == "gitlab" ? assets.at("links") : assets;
+            auto entries = jsoncons::jsonpath::json_query(release, p["assets"].value_or(string{}));
             vector<Asset> result;
-            for (auto &entry : links.array_range()) {
-                if (fnmatch(asset.c_str(), field(entry, "name").c_str(), 0))
+            for (auto &entry : entries.array_range()) {
+                auto name = field(entry, "name").as<string>();
+                if (fnmatch(asset.c_str(), name.c_str(), 0))
                     continue;
-                auto link = field(entry, "browser_download_url");
-                if (link.empty())
-                    link = field(entry, "url");
-                result.push_back({link, field(entry, "digest"), entry.get_value_or<uint64_t>("size", 0)});
+                auto digest = field(entry, "digest"), size = field(entry, "size");
+                result.push_back({field(entry, "link").as<string>(),
+                                  digest.is_null() ? "" : digest.as<string>(),
+                                  size.is_null() ? 0 : size.as<uint64_t>(), name, version});
             }
             if (!result.empty())
                 return result;
         }
+        if (url.find("{page}") == string::npos)
+            break;
         previous = std::move(raw);
     }
     return {};
 }
-
 vector<Asset> discover(const toml::table &cfg, const Document &read) {
     auto src = cfg["source"];
     auto provider = src["provider"].value_or(string{});
@@ -74,7 +90,7 @@ vector<Asset> discover(const toml::table &cfg, const Document &read) {
     vector<Asset> result;
     if (provider == "direct")
         result.push_back({url, "", 0});
-    else if (provider == "github" || provider == "forgejo" || provider == "gitlab")
+    else if (provider != "json" && provider != "html" && provider != "regex")
         result = releases(cfg, provider, read);
     else {
         auto body = read(url);

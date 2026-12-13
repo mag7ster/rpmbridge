@@ -4,18 +4,23 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 
 ## Boundaries
 
-- `src/dnf/` registers repositories in `post_base_setup` so CLI filters work. In `repos_configured`, it starts up to four workers and applies their results on the DNF thread. DNF owns dependency solving, full package downloads, signature checks and transactions.
-- `src/main.cpp` handles worker arguments, exit codes and exceptions. `src/prepare.cpp` coordinates one source. The worker isolates parser failures but runs with the caller's privileges.
-- `src/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
-- `src/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
-- `src/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Refresh revalidates documents with ETags and reuses headers by SHA-256.
+- `rpmbridge-core` is a static library without DNF dependencies. Configure with `-DWITH_DNF5=OFF` to build and test the core and worker independently.
+- `src/dnf/commands/` implements the native DNF5 command plugin. Management commands mark the current DNF session in `pre_configure` so broken sources cannot block repairs. They delegate parsing, discovery and RPM inspection to the same worker as the automatic plugin.
+- `src/core/profiles/` loads release mappings from TOML. `src/core/discovery/` suggests source globs. Never enable unsigned RPMs or full downloads automatically.
+- `src/dnf/plugin.cpp` registers repositories in `post_base_setup` so CLI filters work. In `repos_configured`, it starts up to four workers and applies their results on the DNF thread. DNF owns dependency solving, full package downloads, signature checks and transactions.
+- `src/worker/main.cpp` handles worker arguments, exit codes and exceptions. `src/core/prepare.cpp` coordinates one source. The worker isolates parser failures but runs with the caller's privileges.
+- `src/core/config/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/core/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
+- `src/core/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/core/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
+- `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Refresh revalidates documents with ETags and reuses headers by SHA-256.
 - Cleanup runs after publication, skips active DNF readers, and retires unused generations, headers, HTTP documents and obsolete configuration pointers after seven days. The current generation is retained. An interrupted worker leaves staging files for the next refresh.
 
 ## Verification
 
+Run `tools/check-cpp.sh` after C++ changes. It checks formatting and runs clang-tidy against `build/compile_commands.json`. Use `tools/clangd-container.sh CONTAINER SOURCE_DIR` to refresh the host database and exported headers after changing a container build's sources or dependencies.
+
 Run `ctest --test-dir build --output-on-failure` for offline checks. Run `tests/native.sh` only in a clean Fedora 45 test container with the plugin installed. This test installs and upgrades a signed RPM.
 
-In a disposable Podman container with Node.js, OpenSSL, ca-certificates and the matching plugin installed, run the following from the source directory. Supply any valid RPM fixture. The test temporarily trusts a local test certificate inside the container.
+In a disposable Podman container with Node.js, OpenSSL, ca-certificates and the matching plugin installed, run the following from the source directory. Supply an RPM built for the host architecture with a package name absent from the source directory. The test temporarily trusts a local test certificate inside the container.
 
 ```sh
 node tests/https.mjs /path/to/fixture.rpm ./build/prepare --dnf

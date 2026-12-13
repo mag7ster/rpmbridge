@@ -1,3 +1,6 @@
+#include <rpm/header.h>
+#include <rpm/rpmio.h>
+#include <iostream>
 #include "net/http.hpp"
 #include "rpm.hpp"
 #include "cache/cache.hpp"
@@ -38,7 +41,22 @@ Package load(const fs::path &path, const Asset &a) {
         throw runtime_error(error ? error->message : "Invalid RPM");
     return p;
 }
-Package package(Asset a, const Cache &cache, bool full) {
+static void report_signature(const fs::path &path) {
+    auto fd = Fopen(path.c_str(), "r.ufdio");
+    check(fd != nullptr, "Cannot open RPM signature header");
+    auto sig = Fseek(fd, 96, SEEK_SET) == 0 ? headerRead(fd, HEADER_MAGIC_YES) : nullptr;
+    Fclose(fd);
+    check(sig != nullptr, "Cannot inspect RPM signature header");
+    bool present = false;
+    for (auto key : {RPMSIGTAG_OPENPGP, RPMSIGTAG_RSA, RPMSIGTAG_DSA, RPMSIGTAG_PGP, RPMSIGTAG_GPG})
+        present |= headerIsEntry(sig, key);
+    headerFree(sig);
+    if (!present)
+        cerr << "Warning: unsigned RPM. Default DNF signature checks will reject it.\n";
+    else
+        cerr << "Signature present. DNF verifies trust during installation.\n";
+}
+Package package(Asset a, const Cache &cache, bool full, bool inspect) {
     check(a.url.starts_with("https://") && a.url.find_first_of(" \t\r\n") == string::npos &&
               a.url.find('\0') == string::npos,
           "Expected HTTPS RPM URL");
@@ -79,6 +97,8 @@ Package package(Asset a, const Cache &cache, bool full) {
     }
     auto p = load(path, a);
     check(a.size > fs::file_size(path) && a.size <= INT64_MAX, "Invalid RPM size");
+    if (inspect)
+        report_signature(path);
     if (path != cached)
         fs::rename(path, cached);
     else

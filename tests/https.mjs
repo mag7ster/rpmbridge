@@ -30,6 +30,11 @@ try {
                 reply.end(JSON.stringify([{link:'/test.rpm',digest:sha(rpm),size:rpm.length}]));
             return;
         }
+        if(req.url.startsWith('/api/v1/repos/a/b/releases?')){
+            const assets=['app','extra'].map(name=>({name:name+'-1.0.x86_64.rpm',
+                browser_download_url:url+'/test.rpm',digest:'sha256:'+sha(rpm),size:rpm.length}));
+            return res.end(JSON.stringify([{tag_name:'desktop-v1.0',assets}]));
+        }
         if(req.url === '/manifest') {
             manifestRequests++;
             if(scenario === 'valid' && req.headers['if-none-match'] === '"release"') {
@@ -93,14 +98,40 @@ size_path="$.size"
     assert.equal(conditional,2);
     assert.equal(full,0);
     if(process.argv.includes('--dnf')){
+        const command=(...args)=>promisify(execFile)('dnf',['-y','rpmbridge',...args],{timeout:15000});
+        const add=['add',url+'/a/b','--provider=forgejo'];
+        await assert.rejects(command(...add,'--dry-run'),/Multiple RPMs/);
+        add.push('--asset=app-*.rpm');
+        const preview=await command(...add,'--dry-run');
+        assert.match(preview.stdout,/desktop-v\*/);
+        const id=preview.stderr.match(/Source ID: ([a-zA-Z0-9_-]+)/)[1];
+        const path='/etc/rpmbridge/sources.d/'+id+'.toml';
+        assert(!existsSync(path)&&!existsSync(path+'.disabled'));
+        await command(...add);
+        files.push(path,path+'.disabled');
+        assert.equal(readFileSync(path,'utf8').trim(),preview.stdout.trim());
+        await assert.rejects(command(...add),/already exists/);
+        await command('validate',id);
+        await command('check',id);
+        await command('disable',id);
+        assert((await command('list')).stdout.includes(id+'\tdisabled'));
+        await command('enable',id);
+        assert((await command('info',id)).stdout.includes('app-*.rpm'));
+        writeFileSync(path,'broken');
+        await assert.rejects(command('validate',id));
+        await command('disable',id);
+        await assert.rejects(command('enable',id));
+        await command('remove',id);
+        assert(!existsSync(path)&&!existsSync(path+'.disabled'));
+        assert.equal(full,0);
         const names=['a','b'].map(suffix=>'fixture-'+process.pid+'-'+suffix);
         for(const name of names){
-            const path='/etc/dnf/external-rpm.d/'+name+'.toml';
+            const path='/etc/rpmbridge/sources.d/'+name+'.toml';
             writeFileSync(path,cfg.replace('/manifest','/parallel-'+name),{flag:'wx'});
             files.push(path);
         }
         // Neither request receives a response until the other reaches the server.
-        await promisify(execFile)('dnf',[...names.map(n=>'--repo=external-'+n),'repoquery'],{timeout:15000});
+        await promisify(execFile)('dnf',[...names.map(n=>'--repo=rpmbridge-'+n),'repoquery'],{timeout:15000});
         assert.equal(waiting.length,2);
     }
     console.log('HTTPS, conditional requests, concurrent refresh, cleanup and offline recovery passed');

@@ -8,7 +8,7 @@ mkdir -p build/clangd
 podman exec -w "$src" "$container" cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null
 podman exec -w "$src" "$container" bash -ec '
 tar cf - build/vendor/lexbor-*/source build/vendor/jsoncons-*/include build/compile_commands.json \
-  -C / usr/include/{libdnf5,librepo,solv,toml++,curl,rpm,re2,createrepo_c,sqlite3.h,fmt,absl,libmount,blkid,modulemd-2.0,glib-2.0,sysprof-6,libxml2,openssl} usr/lib64/glib-2.0/include' |
+  -C / usr/include/{dnf5,libdnf5-cli,libdnf5,librepo,solv,toml++,curl,rpm,re2,createrepo_c,sqlite3.h,fmt,absl,libmount,blkid,modulemd-2.0,glib-2.0,sysprof-6,libxml2,openssl} usr/lib64/glib-2.0/include' |
     tar xf - -C build/clangd
 jq --arg root "$PWD" --arg src "$src" '
   map(select(.file|endswith(".cpp")) |

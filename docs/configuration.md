@@ -1,6 +1,6 @@
 # Source configuration v1
 
-Place one TOML file per source in `/etc/dnf/external-rpm.d/`. A file named `example.toml` creates the DNF repository `external-example`. Use ASCII letters, digits, hyphens and underscores in filenames. Use public HTTPS endpoints and keep credentials out of configuration files.
+Place one TOML file per source in `/etc/rpmbridge/sources.d/`. A file named `example.toml` creates the DNF repository `rpmbridge-example`. Use ASCII letters, digits, hyphens and underscores in filenames. Use public HTTPS endpoints and keep credentials out of configuration files.
 
 ```toml
 version = 1
@@ -12,15 +12,15 @@ tag = "v*"
 asset = "*.x86_64.rpm"
 ```
 
-Omitting `version` selects v1. Unknown fields and versions are rejected. Check a file without network access with `/usr/libexec/dnf5-external-rpm/prepare --check example.toml`. A successful check does not guarantee that the server returns matching assets.
+Omitting `version` selects v1. Unknown fields and versions are rejected. Check a file without network access with `/usr/libexec/rpmbridge/prepare --check example.toml`. A successful check does not guarantee that the server returns matching assets.
 
 ## Discovery
 
 | source.provider | Required fields | Optional fields |
 | --- | --- | --- |
-| github | repository | tag, asset |
+| github, codeberg | repository | host, tag, asset |
 | gitlab | repository | host, tag, asset |
-| forgejo | host, repository | tag, asset |
+| forgejo, gitea | host, repository | tag, asset |
 | direct | url | |
 | json | url, items, link | digest, size_path, template |
 | html | url, selector | attribute, asset, template |
@@ -70,3 +70,40 @@ Optional `length` overrides the size in bytes. Otherwise the worker uses the sou
 By default, preparation requires a digest, a size and working byte ranges. Setting `allow_full_download = true` in `[metadata]` permits a full preliminary download when these are unavailable. DNF still downloads the package during its own transaction.
 
 Signature checks are enabled by default. The only supported TOML exception is `allow_unsigned = true` in `[trust]` for a single direct URL with an independently verified digest pinned via `checksum.provider = "config"`. Update both the URL and pin for each new version.
+
+## Source management
+
+`dnf rpmbridge add URL` reads releases and RPM headers, prints a suggested TOML file and asks before saving. The package name determines the source ID, with punctuation other than hyphens replaced by underscores. Existing IDs are never overwritten. Use `--dry-run` for a preview. Review inferred globs because naming conventions vary. Override them with `--tag` and `--asset`. If the release API lacks SHA-256, use `--checksum-url SHA256SUMS` for a manifest published beside the RPM.
+
+| Command after `dnf rpmbridge` | Action |
+| --- | --- |
+| `list` | Show source IDs and status |
+| `info ID` | Display the path and TOML |
+| `validate ID` | Check the TOML and profile offline |
+| `check ID` | Build metadata in temporary storage and inspect signature presence |
+| `disable ID` | Rename the file to `ID.toml.disabled` |
+| `enable ID` | Validate and restore the file |
+| `remove ID` | Confirm deletion of the file, leaving installed packages in place |
+
+Use sudo for changes. Signature presence does not establish trust. DNF verifies packages during a transaction.
+
+## Release profiles
+
+The installed profiles in `/usr/share/rpmbridge/profiles/` describe APIs returning a JSON array of releases. Copy a profile to `/etc/rpmbridge/profiles.d/custom.toml` and select it with `--provider custom` or `source.provider = "custom"`. A local profile takes precedence over an installed file of the same name. Refresh metadata after changing profiles.
+
+```toml
+host = "https://git.example.org"
+path = "/api/v1/repos/{repository}/releases?limit=30&page={page}"
+tag = "$.tag_name"
+draft = "$.draft"
+prerelease = "$.prerelease"
+assets = "$.assets[*]"
+name = "$.name"
+link = "$.browser_download_url"
+digest = "$.digest"
+size = "$.size"
+```
+
+Use `{repository_encoded}` for APIs that require escaped slashes. Omit `{page}` for a single request. Paths for tag, draft, prerelease and assets are relative to a release. Paths for name, link, digest and size are relative to each asset. Draft, prerelease, size and digest are optional. The link must be an absolute HTTPS URL.
+
+`source.host` overrides the profile's HTTPS API base. For GitHub Enterprise use the API base ending in `/api/v3`. The add command derives this suffix from the project URL for `--provider github` on custom domains. Codeberg uses the Forgejo profile. The `codeberg` alias defaults to codeberg.org. The `gitea` alias requires a host.

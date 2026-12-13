@@ -1,3 +1,5 @@
+#include "discovery/suggest.hpp"
+#include "profiles/profile.hpp"
 #include "net/http.hpp"
 #include "config.hpp"
 #include "providers/providers.hpp"
@@ -15,7 +17,9 @@ void probe(Asset &item, const string &header) {
     if (header == "Content-Digest")
         item.digest = "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:";
 }
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 2)
+        profile_dir = argv[1];
     auto invalid = [](const string &cfg) {
         try {
             validate(toml::parse(cfg));
@@ -58,7 +62,29 @@ int main() {
     verify("provider='github'\nrepository='a/b'");
     replies["https://example.org/api/v1/repos/a/b/releases?limit=30&page=1"] = releases;
     verify("provider='forgejo'\nhost='https://example.org'\nrepository='a/b'");
+    replies["https://codeberg.org/api/v1/repos/a/b/releases?limit=30&page=1"] = releases;
+    verify("provider='codeberg'\nrepository='a/b'");
+    check(from_url("https://codeberg.org/a/b.git", "")["provider"] == "forgejo", "Codeberg detection");
+    invalid("[source]\nprovider='../github'\nrepository='a/b'");
     replies["https://gitlab.com/api/v4/projects/a%2Fb/releases?per_page=30&page=1"] =
         R"([{"tag_name":"v2","assets":{"links":[{"name":"app.rpm","url":"https://example.org/downloads/app.rpm"}]}}])";
     verify("provider='gitlab'\nrepository='a/b'");
+    auto instance = from_url("https://git.example.org/a/sub/b.git", "gitlab");
+    replies["https://git.example.org/api/v4/projects/a%2Fsub%2Fb/releases?per_page=30&page=1"] =
+        replies.at("https://gitlab.com/api/v4/projects/a%2Fb/releases?per_page=30&page=1");
+    toml::table custom{{"source", instance}};
+    validate(custom);
+    check(discover(custom, fixture).at(0).url == base + "app.rpm", "GitLab subgroup");
+    invalid("[source]\nprovider='github'\nrepository='../b'");
+    invalid("[source]\nprovider='gitlab'\nrepository='a/b'\nhost='https://user@example.com'");
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] =
+        R"([{"tag_name":"v1","assets":[{"name":"app-1.0-1.x86_64.rpm","browser_download_url":"https://example.org/app.rpm","digest":")" +
+        sha +
+        R"("},{"name":"app-1.0-1.aarch64.rpm","browser_download_url":"https://example.org/arm.rpm"}]}])";
+    toml::table suggested{{"source", from_url("https://github.com/a/b", "")}};
+    suggest(suggested, fixture, "x86_64");
+    check(suggested["source"]["asset"] == "app-*.x86_64.rpm" && suggested["source"]["tag"] == "v*",
+          "Native version globs");
+    validate(suggested);
+    check(discover(suggested, fixture).size() == 1, "Generated source must select one RPM");
 }
