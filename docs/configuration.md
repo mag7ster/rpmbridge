@@ -56,27 +56,35 @@ checksum_url = "SHA256SUMS"
 
 ## Checksums and trust
 
-Choose one independent `[checksum]` provider.
+When `checksum.provider` is omitted, release sources try the following in order on every refresh.
+
+1. The release API's digest for the RPM.
+2. An asset named after the RPM with `.sha256` or `.sha256sum` appended.
+3. A shared manifest such as `SHA256SUMS`, `checksums.txt` or `project_1.2.3_checksums.txt` in the same release.
+
+Discovery uses the download links returned by the release API. It does not probe guessed URLs. Multiple candidates at the same priority are an error. Use `--checksum-url` to select one explicitly. A malformed digest or an invalid manifest stops preparation.
+
+An explicit `[checksum]` provider overrides discovery.
 
 | provider | SHA-256 source |
 | --- | --- |
-| api (default) | Release asset digest or JSON digest field |
+| api | Release asset digest or JSON digest field |
 | config | Explicit `sha256` of 64 lowercase hexadecimal characters |
 | file | `checksum_url` relative to the RPM or absolute. Supports `{url}` and `{name}`. A custom RE2 `regex` must capture exactly one digest in group one. |
 | header | HTTP header named by `header`, defaulting to `Content-Digest` |
 
-For a shared manifest, use `--checksum-url SHA256SUMS`. The default parser expects one matching line with the SHA-256, whitespace, an optional `*` and the RPM filename. A file with two matching lines is rejected. For per-package files containing that same line format, use `--checksum-url '{name}.sha256'`.
+For a shared manifest, use `--checksum-url SHA256SUMS`. The default parser accepts GNU-style lines (`<hash>  app.rpm` or `<hash> *app.rpm`) and BSD-style lines (`SHA256 (app.rpm) = <hash>`). A file with two matching lines is rejected. For per-package files containing that same line format, use `--checksum-url '{name}.sha256'`.
 
-For a file containing only the digest, set the following in TOML. The CLI uses the default parser and cannot supply a custom regular expression.
+Per-package files ending in `.sha256` or `.sha256sum` may contain only the digest. For other file names you can specify the matching rule in TOML.
 
 ```toml
 [checksum]
 provider = "file"
-checksum_url = "{name}.sha256"
+checksum_url = "{name}.hash"
 regex = '^([a-fA-F0-9]{64})\s*$'
 ```
 
-The URL is resolved relative to the RPM download URL. If the manifest lives at another location, supply its absolute HTTPS URL. The only checksum URL placeholders are `{name}` and `{url}`. Versioned manifests such as `project_1.2.3_checksums.txt` are not discovered automatically.
+The URL is resolved relative to the RPM download URL. If the manifest lives at another location, supply its absolute HTTPS URL. The only checksum URL placeholders are `{name}` and `{url}`.
 
 The header provider reads the response to HEAD. Choose a header containing the digest of the complete RPM. For servers implementing [RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html), use `header = "Repr-Digest"` with a single SHA-256 value. A Content-Digest for an empty HEAD response does not represent the file.
 
@@ -117,6 +125,12 @@ The exception applies to release profiles and to direct URLs with an independent
 | `remove ID` | Confirm deletion of the file, leaving installed packages in place |
 
 Use sudo for changes. Signature presence does not establish trust. DNF verifies packages during a transaction.
+
+## Unavailable sources
+
+During metadata preparation, rpmbridge skips an unavailable source for the current DNF operation with a warning. This includes connection failures, timeouts, missing remote files, HTTP 429 and server failures. To require a source, run `dnf --setopt=rpmbridge-myapp.skip_if_unavailable=false upgrade`. Use `dnf rpmbridge check myapp` to diagnose the failure.
+
+Invalid configurations, failed certificate checks and corrupt metadata still raise errors. A failed refresh does not replace the previous cache. Use `dnf -C` to request cached metadata. DNF handles failures during the actual package download.
 
 ## Release profiles
 

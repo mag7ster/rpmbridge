@@ -57,7 +57,7 @@ void prepare(fs::path file, fs::path root, string mode, string key) {
                 for (auto &c : id)
                     if (!isalnum((unsigned char)c) && c != '-')
                         c = '_';
-                writefile(file.parent_path() / "id", id + "\n");
+                writefile(file.parent_path() / "id", id + "\n" + p->name + "\n");
                 cerr << "Source ID: " << id << '\n';
             }
         }

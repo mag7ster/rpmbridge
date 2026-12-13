@@ -115,3 +115,43 @@ TEST_F(Discovery, SuggestedGlobsSelectOnlyNativeArchitecture) {
     ASSERT_EQ(assets.size(), 1u);
     EXPECT_EQ(assets.front().url, "https://example.org/app.rpm");
 }
+
+class ReleaseChecksums : public Discovery {
+  protected:
+    const string api = "https://api.github.com/repos/a/b/releases?per_page=30&page=1";
+    toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+
+    void SetUp() override {
+        Discovery::SetUp();
+        replies[api] = fixture("api/checksums.json");
+        replies["https://example.org/manifest"] = fixture("checksums/SHA256SUMS");
+    }
+};
+
+TEST_F(ReleaseChecksums, FindsVersionedManifestOnAddAndRefresh) {
+    auto item = suggest(cfg, read, "x86_64");
+    EXPECT_EQ(item.digest, sha256);
+    EXPECT_FALSE(cfg.contains("checksum"));
+    expectPackage(cfg, sha256);
+}
+
+TEST_F(ReleaseChecksums, ParsesBsdFormat) {
+    replies["https://example.org/manifest"] = "SHA256 (app.rpm) = " + sha256 + "\n";
+    expectPackage(cfg, sha256);
+}
+
+TEST_F(ReleaseChecksums, NeverUsesBareHashFromSharedManifest) {
+    replies["https://example.org/manifest"] = sha256;
+    EXPECT_THROW(discover(cfg, read), runtime_error);
+}
+
+TEST_F(ReleaseChecksums, ExplicitApiDisablesFallback) {
+    cfg.insert("checksum", toml::table{{"provider", "api"}});
+    expectPackage(cfg);
+}
+
+TEST_F(ReleaseChecksums, ExplicitFileOverridesDiscovery) {
+    cfg.insert("checksum", toml::table{{"provider", "file"}, {"checksum_url", "{name}.sha256"}});
+    replies[base + "app.rpm.sha256"] = string(64, 'b') + "\n";
+    expectPackage(cfg, string(64, 'b'));
+}

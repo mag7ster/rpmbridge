@@ -2,6 +2,9 @@
 #include "common.hpp"
 #include <cstdio>
 
+struct SourceUnavailable : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 struct RangeError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };

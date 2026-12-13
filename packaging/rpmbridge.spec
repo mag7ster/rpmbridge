@@ -2,7 +2,7 @@ Name: rpmbridge
 Version: 0.2.0
 Release: 1%{?dist}
 Summary: External RPM sources for DNF5
-License: LicenseRef-Unspecified AND Apache-2.0 AND BSL-1.0
+License: GPL-3.0-or-later AND Apache-2.0 AND BSL-1.0
 Source0: %{name}-%{version}.tar.gz
 BuildRequires: gcc-c++ cmake ninja-build pkgconf-pkg-config
 BuildRequires: dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel

@@ -40,13 +40,16 @@ void Management::run() {
         return;
     }
     auto id = target->get_value().at(0);
+    string package_name;
     Temp tmp;
     auto suggested = fs::path(tmp.path) / "source.toml";
     if (action == "add") {
         ::run({worker, "--suggest", tmp.path, id, provider.get_value(), asset.get_value(), tag.get_value(),
                checksum.get_value(), allow_unsigned->get_value() ? "--allow-unsigned" : "--signed"});
-        if (!getline(ifstream(tmp.path + "/id"), id))
-            throw runtime_error("Cannot read suggested source ID");
+        ifstream result(tmp.path + "/id");
+        if (!getline(result, id) || !getline(result, package_name) ||
+            !regex_match(package_name, regex("[A-Za-z0-9_][A-Za-z0-9_.+-]*")))
+            throw runtime_error("Invalid source ID or RPM package name");
         cout << ifstream(suggested).rdbuf() << flush;
         if (dry->get_value())
             return;
@@ -78,6 +81,8 @@ void Management::run() {
             throw;
         }
         fs::remove(staging);
+        cout << "Added repository rpmbridge-" << id << ".\nTo install the package, run\n  sudo dnf install "
+             << package_name << '\n';
         return;
     }
     if (!fs::is_regular_file(file))

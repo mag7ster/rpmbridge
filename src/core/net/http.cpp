@@ -65,6 +65,13 @@ static string request(const string &url, size_t limit, string range, uint64_t to
     auto code = curl_easy_perform(c.get());
     long status = 0;
     curl_easy_getinfo(c.get(), CURLINFO_RESPONSE_CODE, &status);
+    if ((status >= 500 && !(asset && range.empty() && status == 501)) || status == 404 || status == 410 ||
+        status == 408 || status == 429 || code == CURLE_COULDNT_RESOLVE_HOST ||
+        code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_CONNECT ||
+        code == CURLE_OPERATION_TIMEDOUT || code == CURLE_RECV_ERROR || code == CURLE_SEND_ERROR ||
+        code == CURLE_GOT_NOTHING)
+        throw SourceUnavailable(status >= 400 ? "HTTP " + to_string(status)
+                                              : string(curl_easy_strerror(code)));
     if (document && code == CURLE_OK) {
         if (status == 304 && !document->etag.empty())
             return std::move(document->body);

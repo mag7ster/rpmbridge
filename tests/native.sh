@@ -18,7 +18,11 @@ test "$before" != "$(stat -c %i "${pointer[0]}")"
 dnf -y --repo=rpmbridge-test install adns
 rpm -q adns-1.6.1-7.fc45
 install -m644 examples/new.toml "$dir/test.toml"
-dnf -y --repo=rpmbridge-test upgrade adns
+test ! -e "$dir/unavailable.toml"
+sed 's|{origin}|https://127.0.0.1:1|' tests/fixtures/config/https.toml > "$dir/unavailable.toml"
+dnf -y --repo=rpmbridge-test --repo=rpmbridge-unavailable upgrade adns 2>/tmp/rpmbridge-outage.log
+grep -F 'Skipping unavailable repository rpmbridge-unavailable' /tmp/rpmbridge-outage.log
+dnf -y rpmbridge remove unavailable
 rpm -q adns-1.6.2-2.fc45
 printf '\n[trust]\nallow_unsigned=true\n' >> "$dir/github.toml"
 if dnf --setopt=rpmbridge-github.mirrorlist=https://example.invalid/list --repo=rpmbridge-github repoquery > /tmp/unsafe.log 2>&1; then exit 1; fi

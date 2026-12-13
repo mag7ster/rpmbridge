@@ -1,12 +1,14 @@
 # rpmbridge
 
+**Experimental** — Tested on Fedora 45 (x86_64). Review generated sources before enabling them.
+
 rpmbridge is a DNF5 plugin for installing and updating RPMs from projects that publish packages without a repository. It supports GitHub Releases, GitLab, Forgejo, direct HTTPS links, JSON APIs, and web pages.
 
 The plugin reads RPM headers using HTTP range requests and caches repository metadata locally. DNF resolves dependencies, downloads full packages directly from the source, and verifies them before installation.
 
 ## Build and install
 
-Tested on Fedora 45 (x86_64). From the repository root, run
+From the repository root, run
 
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config rpm-build \
@@ -29,7 +31,7 @@ sudo dnf rpmbridge add https://github.com/owner/project
 dnf rpmbridge list
 ```
 
-For multiple builds, select an asset with `--asset 'myapp-*.x86_64.rpm'`. Use `--provider gitlab` or `--provider forgejo` for self-hosted instances. GitHub, GitLab.com, Codeberg and Gitea.com are detected by URL.
+After saving, rpmbridge prints the install command using the actual RPM package name. For multiple builds, select an asset with `--asset 'myapp-*.x86_64.rpm'`. Use `--provider gitlab` or `--provider forgejo` for self-hosted instances. GitHub, GitLab.com, Codeberg and Gitea.com are detected by URL.
 
 You can also write `/etc/rpmbridge/sources.d/myapp.toml` directly.
 
@@ -57,3 +59,7 @@ Use `dnf --refresh check-upgrade` to check for new releases before the one-hour 
 Only add sources you trust. By default, rpmbridge requires a SHA-256 checksum and HTTP range support. DNF checks RPM signatures, so an unsigned package can appear in search results and still fail to install.
 
 For trusted release sources, [`--allow-unsigned`](docs/configuration.md#checksums-and-trust) disables RPM signature checks for that source and its future updates. SHA-256 remains mandatory.
+
+## License
+
+rpmbridge is licensed under the [GNU GPL version 3 or later](LICENSE).

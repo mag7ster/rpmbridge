@@ -22,6 +22,7 @@ target_include_directories(rpmbridge-core PUBLIC src/core src/core/config src/co
 target_include_directories(rpmbridge-core SYSTEM PRIVATE "${jsoncons_DIR}/include")
 target_link_libraries(rpmbridge-core PUBLIC PkgConfig::TOML PkgConfig::ENGINE PRIVATE lexbor_static)
 target_link_libraries(prepare PRIVATE rpmbridge-core)
+install(FILES LICENSE DESTINATION share/licenses/rpmbridge)
 foreach(dep lexbor jsoncons)
   install(FILES "${${dep}_DIR}/LICENSE" DESTINATION share/licenses/rpmbridge RENAME LICENSE-${dep})
 endforeach()

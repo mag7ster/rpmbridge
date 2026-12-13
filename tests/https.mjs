@@ -37,6 +37,10 @@ try {
     copyFileSync(tmp + '/cert', anchor);
     execFileSync('update-ca-trust', [ 'extract' ]);
     server = createServer({cert : readFileSync(anchor), key : readFileSync(tmp + '/key')}, (req, res) => {
+        if (req.url === '/unavailable')
+            return res.writeHead(503).end();
+        if (req.url === '/app.sha256')
+            return res.end(sha(rpm) + '\n');
         if (req.url.startsWith('/parallel-')) {
             waiting.push(res);
             if (waiting.length === 2)
@@ -49,9 +53,16 @@ try {
                 [ 'app', 'extra' ].map(name => ({
                                            name : name + '-1.0.x86_64.rpm',
                                            browser_download_url : url + '/test.rpm',
-                                           digest : scenario === 'missing' ? undefined : 'sha256:' + sha(rpm),
+                                           digest : scenario === 'valid' ? 'sha256:' + sha(rpm) : undefined,
                                            size : rpm.length
                                        }));
+            if (scenario === 'sidecar' || scenario === 'ambiguous')
+                assets.push({name : 'app-1.0.x86_64.rpm.sha256', browser_download_url : url + '/app.sha256'});
+            if (scenario === 'sidecar' || scenario === 'ambiguous' || scenario === 'valid')
+                assets.push({name : 'SHA256SUMS', browser_download_url : url + '/unavailable'});
+            if (scenario === 'ambiguous')
+                assets.push(
+                    {name : 'app-1.0.x86_64.rpm.sha256sum', browser_download_url : url + '/unavailable'});
             return res.end(JSON.stringify([ {tag_name : 'desktop-v1.0', assets} ]));
         }
         if (req.url === '/manifest') {
@@ -120,6 +131,11 @@ try {
         const add = [ 'add', url + '/a/b', '--provider=forgejo' ];
         await assert.rejects(command(...add, '--dry-run'), /Multiple RPMs/);
         add.push('--asset=app-*.rpm');
+        scenario = 'ambiguous';
+        await assert.rejects(command(...add, '--dry-run'), /Multiple checksum files/);
+        scenario = 'sidecar';
+        await command(...add, '--dry-run');
+        scenario = 'valid';
         const preview = await command(...add, '--dry-run');
         assert.match(preview.stdout, /desktop-v\*/);
         const id = preview.stderr.match(/Source ID: ([a-zA-Z0-9_-]+)/)[1];
@@ -132,7 +148,10 @@ try {
         assert.match(consent.stderr, /future update/);
         await promisify(execFile)('dnf', [ '--assumeno', 'rpmbridge', ...unsigned ]);
         assert(!existsSync(path));
-        await command(...add);
+        assert.doesNotMatch(preview.stdout, /sudo dnf install/);
+        const added = await command(...add);
+        const packageName = execFileSync('rpm', [ '-qp', '--qf', '%{NAME}', fixture ], {encoding : 'utf8'});
+        assert(added.stdout.includes('sudo dnf install ' + packageName + '\n'));
         files.push(path, path + '.disabled');
         assert.equal(readFileSync(path, 'utf8').trim(), preview.stdout.trim());
         await assert.rejects(command(...add), /already exists/);
@@ -176,6 +195,19 @@ try {
         await promisify(execFile)('dnf', [...names.map(n => '--repo=rpmbridge-' + n), 'repoquery' ],
                                   {timeout : 15000});
         assert.equal(waiting.length, 2);
+        const offline = 'outage-' + process.pid;
+        const offlinePath = '/etc/rpmbridge/sources.d/' + offline + '.toml';
+        writeFileSync(offlinePath, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});
+        files.push(offlinePath);
+        const repo = 'rpmbridge-' + offline;
+        const args = [ '--repo=' + repo, '--repo=rpmbridge-' + names[0], '-q', 'repoquery' ];
+        const result = await promisify(execFile)('dnf', args, {timeout : 15000});
+        assert(result.stderr.includes('Skipping unavailable repository ' + repo));
+        assert(result.stdout.includes(packageName));
+        await assert.rejects(
+            promisify(execFile)('dnf', [ '--setopt=' + repo + '.skip_if_unavailable=false', ...args ]),
+            /HTTP 503/);
+        await assert.rejects(command('check', offline), /HTTP 503/);
     }
     console.log('HTTPS, conditional requests, concurrent refresh, cleanup and offline recovery passed');
 } finally {

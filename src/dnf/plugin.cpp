@@ -10,6 +10,7 @@
 #include "hash.hpp"
 #include <toml++/toml.hpp>
 #include <fstream>
+#include <iostream>
 #include <sys/file.h>
 #include <future>
 #include <deque>
@@ -61,7 +62,7 @@ class Rpmbridge final : public plugin::IPlugin {
             cfg.get_name_option().set(P::PLUGINDEFAULT, id);
             cfg.get_enabled_option().set(P::PLUGINDEFAULT, true);
             cfg.get_pkg_gpgcheck_option().set(P::PLUGINDEFAULT, true);
-            cfg.get_skip_if_unavailable_option().set(P::PLUGINDEFAULT, false);
+            cfg.get_skip_if_unavailable_option().set(P::PLUGINDEFAULT, true);
             cfg.get_metadata_expire_option().set(P::PLUGINDEFAULT, 0);
             sources.emplace(path, repo);
         }
@@ -75,11 +76,10 @@ class Rpmbridge final : public plugin::IPlugin {
             if (arg == "--refresh")
                 refresh = true;
         // Only the helper processes run concurrently. All libdnf5 access stays on this thread.
-        std::deque<std::pair<std::future<void>, std::function<void()>>> jobs;
+        std::deque<std::pair<std::future<bool>, std::function<void(bool)>>> jobs;
         auto finish_one = [&] {
             auto &[worker, apply] = jobs.front();
-            worker.get();
-            apply();
+            apply(worker.get());
             jobs.pop_front();
         };
         for (auto &[file, repo] : sources) {
@@ -103,26 +103,36 @@ class Rpmbridge final : public plugin::IPlugin {
                 auto mode = main.get_cacheonly_option().get_value() != "none" ? "offline"
                             : (refresh || repo->is_expired())                 ? "refresh"
                                                                               : "normal";
-                auto worker = std::async(std::launch::async, [file = file, root, mode, key] {
+                bool skip = cfg.get_skip_if_unavailable_option().get_value();
+                auto worker = std::async(std::launch::async, [file = file, root, mode, key, skip] {
                     try {
-                        run({"/usr/libexec/rpmbridge/prepare", file.string(), root.string(), mode, key});
+                        return run(
+                            {"/usr/libexec/rpmbridge/prepare", file.string(), root.string(), mode, key},
+                            skip);
                     } catch (const std::exception &e) {
                         throw std::runtime_error(file.string() + ": " + e.what());
                     }
                 });
-                jobs.emplace_back(std::move(worker), [this, repo = repo, root, key, allow_unsigned] {
-                    int fd = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-                    if (fd < 0)
-                        throw std::runtime_error("Cannot open " + root.string());
-                    readers.push_back(fd);
-                    if (flock(fd, LOCK_SH))
-                        throw std::runtime_error("Cannot lock " + root.string());
-                    auto dest = fs::canonical(root / (key + ".current"));
-                    auto &options = repo->get_config();
-                    if (allow_unsigned)
-                        options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
-                    options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
-                });
+                jobs.emplace_back(std::move(worker),
+                                  [this, repo = repo, root, key, allow_unsigned](bool available) {
+                                      if (!available) {
+                                          std::cerr << "Skipping unavailable repository " << repo->get_id()
+                                                    << " for this operation.\n";
+                                          repo->disable();
+                                          return;
+                                      }
+                                      int fd = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                                      if (fd < 0)
+                                          throw std::runtime_error("Cannot open " + root.string());
+                                      readers.push_back(fd);
+                                      if (flock(fd, LOCK_SH))
+                                          throw std::runtime_error("Cannot lock " + root.string());
+                                      auto dest = fs::canonical(root / (key + ".current"));
+                                      auto &options = repo->get_config();
+                                      if (allow_unsigned)
+                                          options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
+                                      options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
+                                  });
             } catch (const std::exception &e) {
                 throw std::runtime_error(file.string() + ": " + e.what());
             }

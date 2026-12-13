@@ -1,3 +1,5 @@
+#include <sysexits.h>
+#include "net/http.hpp"
 #include "profiles/profile.hpp"
 #include "prepare.hpp"
 #include "cache/cache.hpp"
@@ -39,6 +41,9 @@ int main(int argc, char **argv) {
         } else
             throw runtime_error("Usage: prepare --check FILE | prepare FILE CACHE MODE SHA256");
         return 0;
+    } catch (const SourceUnavailable &error) {
+        cerr << mode << ": " << error.what() << '\n';
+        return EX_UNAVAILABLE;
     } catch (const exception &error) {
         cerr << (mode == "--check" && argc >= 3 ? argv[2] : mode) << ": " << error.what() << '\n';
         return 1;

@@ -1,5 +1,6 @@
 #pragma once
 #include <spawn.h>
+#include <sysexits.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <stdexcept>
@@ -8,7 +9,7 @@
 #include <cerrno>
 #include <cstring>
 
-inline void run(std::vector<std::string> args) {
+inline bool run(std::vector<std::string> args, bool skip_unavailable = false) {
     std::vector<char *> argv;
     for (auto &arg : args)
         argv.push_back(arg.data());
@@ -21,6 +22,9 @@ inline void run(std::vector<std::string> args) {
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR)
             throw std::runtime_error("waitpid failed");
+    if (skip_unavailable && WIFEXITED(status) && WEXITSTATUS(status) == EX_UNAVAILABLE)
+        return false;
     if (!WIFEXITED(status) || WEXITSTATUS(status))
         throw std::runtime_error("failed: " + args[0]);
+    return true;
 }

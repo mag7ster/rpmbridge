@@ -1,0 +1,15 @@
+[
+  {
+    "tag_name": "v1.0",
+    "assets": [
+      {
+        "name": "app.rpm",
+        "browser_download_url": "https://example.org/downloads/app.rpm"
+      },
+      {
+        "name": "app_1.0_checksums.txt",
+        "browser_download_url": "https://example.org/manifest"
+      }
+    ]
+  }
+]

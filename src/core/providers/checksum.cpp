@@ -33,17 +33,37 @@ string expand(string pattern, const string &token, const string &value) {
     }
     return pattern;
 }
-static string from_file(const string &url, const toml::table &cfg, const Document &read) {
+static string from_file(const Asset &item, const toml::table &cfg, const Document &read) {
+    auto &url = item.url;
     auto path = url.substr(0, url.find_first_of("?#"));
     Text decoded(curl_easy_unescape(nullptr, path.substr(path.rfind('/') + 1).c_str(), 0, nullptr),
                  curl_free);
     check(bool(decoded), "Invalid RPM name");
-    string name(decoded.get());
-    auto target = expand(cfg["checksum"]["checksum_url"].value_or(string{}), "{name}", encode(name));
-    string content = read(resolve(url, expand(target, "{url}", url)));
+    string name = item.checksum_url.empty() ? string(decoded.get()) : item.name;
+    auto target = item.checksum_url;
+    if (target.empty()) {
+        target = expand(cfg["checksum"]["checksum_url"].value_or(string{}), "{name}", encode(name));
+        target = expand(target, "{url}", url);
+    }
+    string content = read(resolve(url, target));
     string pattern = cfg["checksum"]["regex"].value_or(string{});
-    if (pattern.empty())
-        pattern = "(?m)^([a-fA-F0-9]{64})[ \\t]+\\*?" + RE2::QuoteMeta(name) + "\\r?$";
+    if (pattern.empty()) {
+        string hash;
+        if ((item.sidecar || (item.checksum_url.empty() &&
+                              (target.ends_with(".sha256") || target.ends_with(".sha256sum")))) &&
+            RE2::FullMatch(content, R"(\s*([a-fA-F0-9]{64})\s*)", &hash))
+            return hash;
+        auto escaped = RE2::QuoteMeta(name);
+        pattern = "(?m)^(?:SHA256 \\(" + escaped +
+                  "\\) = ([a-fA-F0-9]{64})|([a-fA-F0-9]{64})[ \\t]+\\*?(?:\\./)?" + escaped + ")\\r?$";
+        RE2 lines(pattern);
+        re2::StringPiece input(content);
+        string bsd, gnu;
+        check(RE2::FindAndConsume(&input, lines, &bsd, &gnu), "No SHA-256 entry for " + name);
+        hash = bsd.empty() ? gnu : bsd;
+        check(!RE2::FindAndConsume(&input, lines, &bsd, &gnu), "Multiple SHA-256 entries for " + name);
+        return hash;
+    }
     RE2 regex(pattern);
     check(regex.ok() && regex.NumberOfCapturingGroups() > 0, "checksum.regex requires a capture group");
     re2::StringPiece input(content);
@@ -59,8 +79,8 @@ void checksum(Asset &item, const toml::table &cfg, const Document &read) {
         item.size = *length;
     if (type == "config")
         item.digest = section["sha256"].value_or(string{});
-    if (type == "file")
-        item.digest = from_file(item.url, cfg, read);
+    if (type == "file" || !item.checksum_url.empty())
+        item.digest = from_file(item, cfg, read);
     if (type == "header") {
         item.digest.clear();
         probe(item, section["header"].value_or(string("Content-Digest")));

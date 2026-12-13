@@ -4,6 +4,7 @@
 #include <jsoncons_ext/jsonpath/jsonpath.hpp>
 #include <fnmatch.h>
 #include <algorithm>
+#include <map>
 
 #include <re2/re2.h>
 using namespace std;
@@ -73,8 +74,38 @@ vector<Asset> releases(const toml::table &cfg, const string &provider, const Doc
                                   digest.is_null() ? "" : digest.as<string>(),
                                   size.is_null() ? 0 : size.as<uint64_t>(), name, version});
             }
-            if (!result.empty())
-                return result;
+            if (result.empty())
+                continue;
+            check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
+            if (!cfg["checksum"]["provider"] &&
+                any_of(result.begin(), result.end(), [](auto &a) { return a.digest.empty(); })) {
+                static const RE2 manifest(
+                    R"((?i)(?:.*[._-])?(?:sha256sums?|checksums)(?:[.]txt|[.]sha256)?)");
+                vector<string> files;
+                map<string, vector<string>> sidecars;
+                for (auto &entry : entries.array_range()) {
+                    auto name = field(entry, "name").as<string>();
+                    if (name.ends_with(".rpm.sha256") || name.ends_with(".rpm.sha256sum"))
+                        sidecars[name.substr(0, name.rfind('.'))].push_back(
+                            field(entry, "link").as<string>());
+                    else if (RE2::FullMatch(name, manifest))
+                        files.push_back(field(entry, "link").as<string>());
+                }
+                for (auto &item : result) {
+                    if (!item.digest.empty())
+                        continue;
+                    auto match = sidecars.find(item.name);
+                    item.sidecar = match != sidecars.end();
+                    const auto &matches = item.sidecar ? match->second : files;
+                    check(matches.size() <= 1,
+                          "Multiple checksum files for " + item.name + ". Specify --checksum-url");
+                    if (!matches.empty()) {
+                        check(matches.front().starts_with("https://"), "Expected HTTPS checksum URL");
+                        item.checksum_url = matches.front();
+                    }
+                }
+            }
+            return result;
         }
         if (url.find("{page}") == string::npos)
             break;
@@ -139,7 +170,18 @@ vector<Asset> discover(const toml::table &cfg, const Document &read) {
         }
     }
     check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
-    for (auto &item : result)
-        checksum(item, cfg, read);
+    string last_url, manifest;
+    for (auto &item : result) {
+        if (item.checksum_url.empty() || item.sidecar)
+            checksum(item, cfg, read);
+        else
+            checksum(item, cfg, [&](const string &url) {
+                if (url != last_url) {
+                    manifest = read(url);
+                    last_url = url;
+                }
+                return manifest;
+            });
+    }
     return result;
 }
