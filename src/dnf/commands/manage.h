@@ -2,6 +2,8 @@
 #include <dnf5/context.hpp>
 #include <libdnf5/conf/option_string.hpp>
 
+namespace rpmbridge::dnf::commands {
+
 struct Management : dnf5::Command {
     Management(dnf5::Context& ctx, const std::string& name) : Command(ctx, name), action(name) {}
 
@@ -15,3 +17,5 @@ struct Management : dnf5::Command {
     void pre_configure() override;
     void run() override;
 };
+
+} // namespace rpmbridge::dnf::commands

@@ -1,5 +1,5 @@
 Name: rpmbridge
-Version: 0.2.0
+Version: @PROJECT_VERSION@
 Release: 2%{?dist}
 Summary: External RPM sources for DNF5
 License: GPL-3.0-or-later AND Apache-2.0 AND BSL-1.0

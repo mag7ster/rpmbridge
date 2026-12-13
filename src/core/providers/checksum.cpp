@@ -8,6 +8,8 @@
 #include <openssl/evp.h>
 #include <re2/re2.h>
 
+namespace rpmbridge::core {
+
 using Text = std::unique_ptr<char, decltype(&curl_free)>;
 
 std::string encode(const std::string& text) {
@@ -38,7 +40,8 @@ std::string expand(std::string pattern, const std::string& token, const std::str
     return pattern;
 }
 
-static std::string from_file(const Asset& item, const toml::table& cfg, const Document& read) {
+namespace {
+std::string from_file(const Asset& item, const toml::table& cfg, const Document& read) {
     auto& url = item.url;
     auto path = url.substr(0, url.find_first_of("?#"));
     Text decoded(curl_easy_unescape(nullptr, path.substr(path.rfind('/') + 1).c_str(), 0, nullptr),
@@ -81,6 +84,8 @@ static std::string from_file(const Asset& item, const toml::table& cfg, const Do
     return digest;
 }
 
+} // namespace
+
 void checksum(Asset& item, const toml::table& cfg, const Document& read) {
     auto section = cfg["checksum"];
     auto type = section["provider"].value_or(std::string("api"));
@@ -121,3 +126,5 @@ void checksum(Asset& item, const toml::table& cfg, const Document& read) {
     std::transform(item.digest.begin(), item.digest.end(), item.digest.begin(),
                    [](unsigned char c) { return std::tolower(c); });
 }
+
+} // namespace rpmbridge::core

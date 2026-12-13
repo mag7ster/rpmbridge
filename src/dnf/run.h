@@ -6,10 +6,13 @@
 
 namespace libdnf5 {
 class Vars;
-}
+class ConfigMain;
+} // namespace libdnf5
 
-namespace worker {
+namespace rpmbridge::dnf::worker {
+std::filesystem::path cache_path(const libdnf5::ConfigMain& config, const std::string& repo_id);
 std::string output(const std::filesystem::path& path, bool optional = false);
+
 void snapshot(const std::filesystem::path& root, const std::string& key, const std::filesystem::path& dest);
 Variables variables(const libdnf5::Vars& vars);
 
@@ -25,4 +28,4 @@ void inspect(const Variables& vars, const std::filesystem::path& source,
 [[nodiscard]] bool prepare(const Variables& vars, const std::filesystem::path& source,
                            const std::filesystem::path& cache, const std::string& mode,
                            const std::string& key, bool skip_unavailable);
-} // namespace worker
+} // namespace rpmbridge::dnf::worker

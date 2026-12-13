@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <glib.h>
+#include <libdnf5/conf/config_main.hpp>
 #include <libdnf5/conf/vars.hpp>
 #include <linux/openat2.h>
 #include <memory>
@@ -19,8 +20,14 @@
 #include <sysexits.h>
 #include <unistd.h>
 
-namespace worker {
+namespace rpmbridge::dnf::worker {
 namespace fs = std::filesystem;
+
+fs::path cache_path(const libdnf5::ConfigMain& config, const std::string& repo_id) {
+    auto root = geteuid() == 0 ? fs::path("/var/cache/rpmbridge/work")
+                               : fs::absolute(config.get_cachedir_option().get_value()) / "rpmbridge";
+    return root / repo_id;
+}
 
 // All path components below the worker cache are untrusted, even after the child exits.
 std::string output(const fs::path& path, bool optional) {
@@ -46,13 +53,16 @@ std::string output(const fs::path& path, bool optional) {
     return text;
 }
 
-static void save(const fs::path& path, const std::string& data) {
+namespace {
+void save(const fs::path& path, const std::string& data) {
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.open(path, std::ios::binary);
     out << data;
     out.close();
 }
+
+} // namespace
 
 void snapshot(const fs::path& root, const std::string& key, const fs::path& dest) {
     auto generation = fs::read_symlink(root / (key + ".current"));
@@ -71,12 +81,13 @@ void snapshot(const fs::path& root, const std::string& key, const fs::path& dest
     save(dest / "repodata/repomd.xml", index);
 }
 
+namespace {
 struct Account {
     uid_t uid;
     gid_t gid;
 };
 
-static Account account() {
+Account account() {
     static const Account result = [] {
         passwd entry{}, *found = nullptr;
         std::array<char, 16384> buf{};
@@ -89,7 +100,7 @@ static Account account() {
     return result;
 }
 
-static void workspace(const fs::path& dir) {
+void workspace(const fs::path& dir) {
     if (geteuid() != 0) {
         return;
     }
@@ -126,6 +137,8 @@ struct Input {
         }
     }
 };
+
+} // namespace
 
 Variables variables(const libdnf5::Vars& vars) {
     auto get = [&](const std::string& name) {
@@ -197,4 +210,4 @@ bool prepare(const Variables& vars, const std::filesystem::path& source, const s
     workspace(cache);
     return invoke(vars, skip_unavailable, Input(source).path.string(), cache.string(), mode, key);
 }
-} // namespace worker
+} // namespace rpmbridge::dnf::worker

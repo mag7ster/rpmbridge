@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 
+namespace rpmbridge::core {
+
 class Cache {
     std::filesystem::path current;
     std::optional<FileLock> lock;
@@ -35,3 +37,5 @@ public:
 
 void writefile(const std::filesystem::path& path, std::string_view data);
 std::string readfile(std::filesystem::path path);
+
+} // namespace rpmbridge::core

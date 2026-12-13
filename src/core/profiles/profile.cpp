@@ -5,6 +5,8 @@
 #include <regex>
 #include <set>
 
+namespace rpmbridge::core {
+
 toml::table profile(std::string id) {
     check(std::regex_match(id, std::regex("[a-z][a-z0-9_-]*")), "Invalid release profile name");
     if (id == "codeberg" || id == "gitea") {
@@ -83,3 +85,5 @@ toml::table from_url(std::string url, std::string provider) {
     }
     return source;
 }
+
+} // namespace rpmbridge::core

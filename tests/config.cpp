@@ -2,6 +2,8 @@
 
 #include "fixtures.h"
 
+namespace rpmbridge::core {
+
 class Validation : public SourceTest {};
 
 TEST_F(Validation, AcceptsVersionOne) {
@@ -104,3 +106,5 @@ TEST_F(Validation, RejectsAgeWithoutReleaseTimestamp) {
     cfg["trust"].as_table()->insert_or_assign("min_release_age", 5);
     EXPECT_THROW(validate(cfg), std::runtime_error);
 }
+
+} // namespace rpmbridge::core

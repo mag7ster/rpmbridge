@@ -31,28 +31,14 @@ sudo dnf rpmbridge add https://github.com/owner/project
 dnf rpmbridge list
 ```
 
-After saving, rpmbridge prints the install command using the actual RPM package name. For multiple builds, select an asset with `--asset 'myapp-*.x86_64.rpm'`. Use `--provider gitlab` or `--provider forgejo` for self-hosted instances. GitHub, GitLab.com, Codeberg and Gitea.com are detected by URL.
-
-You can also write `/etc/rpmbridge/sources.d/myapp.toml` directly.
-
-```toml
-[source]
-provider = "github"
-repository = "owner/project"
-asset = "myapp-*.x86_64.rpm"
-```
-
-See the [configuration reference](docs/configuration.md) for all providers and checksum options.
-
-The filename determines the DNF repository ID. Use `--repo` to see which packages the source provides. Leave other repositories enabled during installation so DNF can find dependencies.
+Use the package name printed by `add` for installation and upgrades. Keep other repositories enabled so DNF can resolve dependencies.
 
 ```sh
-dnf --repo=rpmbridge-myapp repoquery
 sudo dnf install myapp
 sudo dnf upgrade myapp
 ```
 
-Use `dnf --refresh check-upgrade` to check for new releases before the one-hour cache expires. Use `sudo dnf rpmbridge disable myapp` to stop tracking a source.
+See the [command reference](docs/commands.md) for filters, diagnostics and repairs. For other providers, write a [source configuration](docs/configuration.md) in `/etc/rpmbridge/sources.d/`.
 
 ## Security
 

@@ -3,6 +3,8 @@
 
 #include <array>
 
+namespace rpmbridge::core {
+
 namespace fs = std::filesystem;
 
 void repository(const fs::path& dir, const std::vector<Package>& packages) {
@@ -45,3 +47,5 @@ void repository(const fs::path& dir, const std::vector<Package>& packages) {
     ensure(xml != nullptr);
     writefile(dir / "repomd.xml", xml.get());
 }
+
+} // namespace rpmbridge::core

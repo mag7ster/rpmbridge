@@ -47,12 +47,14 @@ try {
             targetRequests.push(req.url);
             return res.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
         }
+        if (req.url === '/invalid-json')
+            return res.end('<html>');
         if (req.url === '/unavailable')
             return res.writeHead(503).end();
         if (req.url === '/app.sha256')
             return res.end(sha(rpm) + '\n');
         if (req.url.startsWith('/parallel-')) {
-            if (waiting.length === 2)
+            if (waiting.length === 2 || !/-[ae]$/.test(req.url))
                 return res.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
             waiting.push(res);
             if (waiting.length === 2)
@@ -155,6 +157,18 @@ try {
     scenario = 'valid';
     await run('refresh');
     assert.equal(conditional, 2);
+    const header = cache + '/' + sha(rpm) + '.header';
+    const original = readFileSync(header);
+    writeFileSync(header, 'broken');
+    const beforeRepair = ranges;
+    await run('refresh');
+    assert.equal(ranges, beforeRepair + 3);
+    assert.deepEqual(readFileSync(header), original);
+    const index = readlinkSync(link) + '/repodata/repomd.xml';
+    writeFileSync(index, readFileSync(index, 'utf8').replace('</repomd>', ''));
+    await assert.rejects(run('offline'), /No cached metadata/);
+    await run('normal');
+    await run('offline');
     for (const suffix of ['repomd.xml', '-primary.xml.gz']) {
         const dir = readlinkSync(link) + '/repodata/';
         rmSync(dir + readdirSync(dir).find(name => name.endsWith(suffix)));
@@ -227,6 +241,14 @@ try {
             renameSync(status + '.saved', status);
         }
         chmodSync(path, 0o644);
+        assert.match((await command('list')).stdout, /system cache/);
+        assert(preview.stdout.includes("package = '" + packageName + "'"));
+        writeFileSync(path, preview.stdout.replace("package = '" + packageName + "'", "package = 'unexpected'"));
+        await assert.rejects(command('check', id), /Expected package unexpected/);
+        const mismatch = await promisify(execFile)('dnf', [ '--repo=rpmbridge-' + id, 'repoquery' ]);
+        assert.match(mismatch.stderr, /Skipping unavailable repository/);
+        assert(!mismatch.stdout.includes(packageName));
+        writeFileSync(path, preview.stdout);
         const saved = '# keep me\n' + readFileSync(path, 'utf8');
         writeFileSync(path, saved + '\n[trust]\nmin_release_age = "72h"\n');
         scenario = 'delay';
@@ -285,13 +307,13 @@ try {
             await install();
         }
         await command('remove', id);
-        const names = [ 'a', 'b' ].map(suffix => 'fixture-' + process.pid + '-' + suffix);
+        const names = [ 'a', 'b', 'c', 'd', 'e' ].map(suffix => 'fixture-' + process.pid + '-' + suffix);
         for (const name of names) {
             const path = '/etc/rpmbridge/sources.d/' + name + '.toml';
             writeFileSync(path, cfg.replace('/manifest', '/parallel-' + name), {flag : 'wx'});
             files.push(path);
         }
-        // Neither request receives a response until the other reaches the server.
+        // The first worker waits until a fifth job starts in a pool of four.
         await promisify(execFile)('dnf', [...names.map(n => '--repo=rpmbridge-' + n), 'repoquery' ],
                                   {timeout : 15000});
         assert.equal(waiting.length, 2);
@@ -301,6 +323,7 @@ try {
         files.push(targetPath);
         const query = (...options) => promisify(execFile)('dnf', [...options, '--repo=rpmbridge-' + target, 'repoquery']);
         assert((await query('--releasever=44')).stdout.includes(packageName));
+        assert((await query('--releasever=44', '-C')).stdout.includes(packageName));
         await assert.rejects(query('--releasever=45', '-C'), /No cached metadata/);
         assert((await query('--releasever=45')).stdout.includes(packageName));
         assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest', '/fc45/x86_64/manifest']);
@@ -317,6 +340,11 @@ try {
             promisify(execFile)('dnf', [ '--setopt=' + repo + '.skip_if_unavailable=false', ...args ]),
             /HTTP 503/);
         await assert.rejects(command('check', offline), /HTTP 503/);
+        writeFileSync(offlinePath, cfg.replace('/manifest', '/invalid-json'));
+        assert((await promisify(execFile)('dnf', args)).stderr.includes('Skipping unavailable repository ' + repo));
+        await assert.rejects(
+            promisify(execFile)('dnf', [ '--setopt=' + repo + '.skip_if_unavailable=false', ...args ]),
+            /Invalid API JSON/);
     }
     console.log('HTTPS, conditional requests, concurrent refresh, cleanup and offline recovery passed');
 } finally {

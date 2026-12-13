@@ -4,6 +4,7 @@
 #include "temporary_directory.h"
 
 #include <array>
+#include <atomic>
 #include <deque>
 #include <filesystem>
 #include <format>
@@ -21,10 +22,14 @@
 #include <unistd.h>
 #include <vector>
 
+namespace rpmbridge::dnf {
+
 namespace fs = std::filesystem;
 using namespace libdnf5;
 using P = Option::Priority;
-static std::exception_ptr last_error;
+
+namespace {
+std::exception_ptr last_error;
 
 class Rpmbridge final : public plugin::IPlugin {
     std::map<fs::path, repo::RepoWeakPtr> sources;
@@ -38,7 +43,9 @@ public:
 
     const char* get_name() const noexcept override { return "rpmbridge"; }
 
-    plugin::Version get_version() const noexcept override { return {0, 2, 0}; }
+    plugin::Version get_version() const noexcept override {
+        return {RPMBRIDGE_MAJOR, RPMBRIDGE_MINOR, RPMBRIDGE_PATCH};
+    }
 
     const char* const* get_attributes() const noexcept override {
         static constexpr std::array<const char*, 1> attrs{};
@@ -97,29 +104,13 @@ public:
             fs::path root;
             std::string key;
             bool allow_unsigned;
-            std::future<bool> available;
+            fs::path file;
+            std::string mode;
+            bool skip;
+            bool available = false;
         };
 
-        std::deque<PendingSource> jobs;
-        auto finish_one = [&] {
-            auto job = std::move(jobs.front());
-            jobs.pop_front();
-            if (!job.available.get()) {
-                std::cerr << std::format("Skipping unavailable repository {} for this operation.\n",
-                                         job.repo->get_id());
-                job.repo->disable();
-                return;
-            }
-            FileLock reader(job.root, FileLock::Mode::shared);
-            auto& snapshot = snapshots.emplace_back("/tmp/rpmbridge-repo-XXXXXX");
-            worker::snapshot(job.root, job.key, snapshot.path());
-            auto dest = snapshot.path();
-            auto& options = job.repo->get_config();
-            if (job.allow_unsigned) {
-                options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
-            }
-            options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
-        };
+        std::vector<PendingSource> jobs;
         const auto vars = worker::variables(*get_base().get_vars());
         for (auto& [file, repo] : sources) {
             if (!repo->is_enabled()) {
@@ -127,10 +118,7 @@ public:
             }
             auto& cfg = repo->get_config();
             auto& main = get_base().get_config();
-            auto root =
-                (geteuid() == 0 ? fs::path("/var/cache/rpmbridge/work")
-                                : fs::absolute(main.get_cachedir_option().get_value()) / "rpmbridge") /
-                repo->get_id();
+            auto root = worker::cache_path(main, repo->get_id());
             try {
                 std::ifstream input(file);
                 std::string text(std::istreambuf_iterator<char>(input), {});
@@ -145,54 +133,88 @@ public:
                             : (refresh || repo->is_expired())                 ? "refresh"
                                                                               : "normal";
                 bool skip = cfg.get_skip_if_unavailable_option().get_value();
-                auto task = std::async(std::launch::async, [file = file, root, mode, key, skip, vars] {
-                    try {
-                        return worker::prepare(vars, file, root, mode, key, skip);
-                    } catch (const std::exception& e) {
-                        throw std::runtime_error(file.string() + ": " + e.what());
-                    }
-                });
-                jobs.push_back({repo, std::move(root), std::move(key), allow_unsigned, std::move(task)});
+                jobs.push_back({repo, std::move(root), std::move(key), allow_unsigned, file, mode, skip});
             } catch (const std::exception& e) {
                 throw std::runtime_error(file.string() + ": " + e.what());
             }
-            if (jobs.size() == 4) {
-                finish_one();
-            }
         }
-        while (!jobs.empty()) {
-            finish_one();
+        std::atomic_size_t next{};
+        std::vector<std::future<void>> workers;
+        for (size_t i = 0; i < jobs.size() && i < 4; ++i) {
+            workers.push_back(std::async(std::launch::async, [&] {
+                for (auto index = next++; index < jobs.size(); index = next++) {
+                    auto& job = jobs[index];
+                    try {
+                        job.available =
+                            worker::prepare(vars, job.file, job.root, job.mode, job.key, job.skip);
+                    } catch (const std::exception& e) {
+                        throw std::runtime_error(job.file.string() + ": " + e.what());
+                    }
+                }
+            }));
+        }
+        for (auto& task : workers) {
+            task.get();
+        }
+        for (auto& job : jobs) {
+            if (!job.available) {
+                std::cerr << std::format("Skipping unavailable repository {} for this operation.\n",
+                                         job.repo->get_id());
+                job.repo->disable();
+                continue;
+            }
+            FileLock reader(job.root, FileLock::Mode::shared);
+            auto& snapshot = snapshots.emplace_back("/tmp/rpmbridge-repo-XXXXXX");
+            worker::snapshot(job.root, job.key, snapshot.path());
+            auto dest = snapshot.path();
+            auto& options = job.repo->get_config();
+            if (job.allow_unsigned) {
+                options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
+            }
+            if (job.mode == "offline" && options.get_mirrorlist_option().empty() &&
+                options.get_metalink_option().empty()) {
+                // The worker has already required a cache hit. DNF can read the fresh local snapshot.
+                job.repo->set_sync_strategy(repo::Repo::SyncStrategy::TRY_CACHE);
+            }
+            options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
         }
     }
 };
 
+} // namespace
+
+} // namespace rpmbridge::dnf
+
 extern "C" {
-PluginAPIVersion libdnf_plugin_get_api_version() {
-    return PLUGIN_API_VERSION;
+
+libdnf5::PluginAPIVersion libdnf_plugin_get_api_version() {
+    return libdnf5::PLUGIN_API_VERSION;
 }
 
 const char* libdnf_plugin_get_name() {
     return "rpmbridge";
 }
 
-plugin::Version libdnf_plugin_get_version() {
-    return {0, 2, 0};
+libdnf5::plugin::Version libdnf_plugin_get_version() {
+    return {RPMBRIDGE_MAJOR, RPMBRIDGE_MINOR, RPMBRIDGE_PATCH};
 }
 
-plugin::IPlugin* libdnf_plugin_new_instance(LibraryVersion, plugin::IPluginData& data, ConfigParser&) {
+libdnf5::plugin::IPlugin* libdnf_plugin_new_instance(libdnf5::LibraryVersion,
+                                                     libdnf5::plugin::IPluginData& data,
+                                                     libdnf5::ConfigParser&) {
     try {
-        return new Rpmbridge(data);
+        return new rpmbridge::dnf::Rpmbridge(data);
     } catch (...) {
-        last_error = std::current_exception();
+        rpmbridge::dnf::last_error = std::current_exception();
         return nullptr;
     }
 }
 
-void libdnf_plugin_delete_instance(plugin::IPlugin* p) {
+void libdnf_plugin_delete_instance(libdnf5::plugin::IPlugin* p) {
     delete p;
 }
 
 std::exception_ptr* libdnf_plugin_get_last_exception() {
-    return &last_error;
+    return &rpmbridge::dnf::last_error;
 }
 }

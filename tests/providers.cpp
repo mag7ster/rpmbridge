@@ -6,6 +6,8 @@
 #include <fstream>
 #include <map>
 
+namespace rpmbridge::core {
+
 using namespace std;
 
 // Stand in for HTTP HEAD so unit tests never contact a server.
@@ -270,3 +272,27 @@ TEST_F(ReleaseChecksums, NoEligibleRelease) {
         EXPECT_FALSE(report.delay.empty());
     }
 }
+
+TEST_F(Discovery, InvalidRemoteJsonIsUnavailable) {
+    for (auto body : {"<html>", R"({"files":[{}]})", R"({"files":[{"link":42,"sum":"x","bytes":123}]})",
+                      R"({"files":[{"link":"a","sum":"x","bytes":-1}]})"}) {
+        replies[base + "index"] = body;
+        EXPECT_THROW(discover(config("json"), read), SourceUnavailable);
+    }
+}
+
+TEST_F(Discovery, KeepsChannelAndMatchesDatedAssets) {
+    EXPECT_EQ(release_glob("v1.2.3-stable", true), "v*-stable");
+    EXPECT_EQ(release_glob("app-20261213.x86_64.rpm", false), "app-*.x86_64.rpm");
+    EXPECT_EQ(release_glob("app-1.2.3-1.fc45.x86_64.rpm", false), "app-*.fc45.x86_64.rpm");
+}
+
+TEST_F(Discovery, ValidatesPackageConstraint) {
+    auto source = from_url("https://github.com/a/b", "");
+    source.insert("package", "my-app.x");
+    EXPECT_NO_THROW(validate(toml::table{{"source", source}}));
+    source.insert_or_assign("package", "app*");
+    EXPECT_THROW(validate(toml::table{{"source", source}}), runtime_error);
+}
+
+} // namespace rpmbridge::core

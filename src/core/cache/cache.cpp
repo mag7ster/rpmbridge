@@ -10,6 +10,8 @@
 #include <sys/stat.h>
 #include <vector>
 
+namespace rpmbridge::core {
+
 namespace fs = std::filesystem;
 
 std::string readfile(fs::path p) {
@@ -34,8 +36,9 @@ Cache::Cache(const fs::path& dir, const std::string& key) : current(dir / (key +
 
 using namespace std::chrono_literals;
 
+namespace {
 // last_write_time follows symlinks. Cache expiry depends on the pointer's own timestamp.
-static std::optional<std::chrono::sys_seconds> modified(const fs::path& path) {
+std::optional<std::chrono::sys_seconds> modified(const fs::path& path) {
     struct stat st{};
     if (::lstat(path.c_str(), &st) != 0) {
         return std::nullopt;
@@ -43,12 +46,18 @@ static std::optional<std::chrono::sys_seconds> modified(const fs::path& path) {
     return std::chrono::sys_seconds{std::chrono::seconds(st.st_mtime)};
 }
 
+} // namespace
+
 bool Cache::complete(const fs::path& repo) {
     auto dir = repo / "repodata";
     if (!fs::is_regular_file(dir / "repomd.xml")) {
         return false;
     }
     auto index = readfile(dir / "repomd.xml");
+    auto digest = repo / "repomd.sha256";
+    if (!fs::is_regular_file(digest) || readfile(digest) != sha(index)) {
+        return false;
+    }
     for (const auto& name : metadata_files(index)) {
         if (name.empty() || !fs::is_regular_file(dir / name) || fs::is_empty(dir / name) ||
             !name.starts_with(sha(readfile(dir / name)))) {
@@ -147,3 +156,5 @@ void Cache::prune() const {
         }
     }
 }
+
+} // namespace rpmbridge::core

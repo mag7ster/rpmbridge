@@ -11,7 +11,7 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 - `src/worker/main.cpp` handles worker arguments, exit codes and exceptions. `src/core/prepare.cpp` coordinates one source. Root sessions launch the worker under the rpmbridge system account. Regular users retain their own UID and cache.
 - `src/core/config/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/core/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
 - `src/core/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/core/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
-- `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Refresh revalidates documents with ETags and reuses headers by SHA-256.
+- `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. A fresh generation is reused for an hour. Offline mode requires a cache hit. Each generation includes a SHA-256 for repomd.xml. After upgrading from a version without this checksum, refresh each cache online before using offline mode. Refresh revalidates documents with ETags and reuses headers by SHA-256.
 - Cleanup runs after publication, skips active DNF readers, and retires unused generations, headers, HTTP documents and obsolete configuration pointers after seven days. The current generation is retained. An interrupted worker leaves staging files for the next refresh.
 
 ## Worker privileges
@@ -23,6 +23,8 @@ The plugin shares a temporary group-readable copy of the source file. System wor
 DNF reads a private snapshot of the index and three metadata files. The client checks the generation path and opens regular files without following symlinks, with a 64 MiB limit per file. The snapshot outlives repository loading. Treat the worker's generated metadata as external input. UID separation does not isolate sources from one another or authenticate the publisher.
 
 ## C++ conventions
+
+Keep shared types and helpers in `rpmbridge` and the DNF-independent library in `rpmbridge::core`. Use `rpmbridge::dnf` for the repository plugin, `rpmbridge::dnf::commands` for CLI commands and `rpmbridge::dnf::worker` for the worker client. Keep `main` and the exported C entry points in the global namespace. Use anonymous namespaces for translation-unit helpers. CMake supplies the plugin and package version. Build RPMs through `packaging/build-rpm.sh` to expand the spec template.
 
 Build in C++23 mode with compiler extensions disabled. Prefer standard library types, scoped ownership and typed arguments. Keep foreign API types at the boundary. In particular, keep libdnf5 access on the DNF thread and never pass a shell command to the worker.
 

@@ -4,6 +4,8 @@
 #include <system_error>
 #include <utility>
 
+namespace rpmbridge {
+
 class TemporaryDirectory {
 public:
     explicit TemporaryDirectory(const std::filesystem::path& pattern) {
@@ -27,3 +29,5 @@ public:
 private:
     std::filesystem::path directory;
 };
+
+} // namespace rpmbridge

@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+namespace rpmbridge {
+
 inline std::string sha(std::string_view data) {
     std::array<unsigned char, SHA256_DIGEST_LENGTH> bytes{};
     SHA256(reinterpret_cast<const unsigned char*>(data.data()), data.size(), bytes.data());
@@ -24,3 +26,5 @@ inline std::string source_key(std::string_view text, const Variables& vars) {
     }
     return sha(std::string(text) + '\0' + vars.releasever + '\0' + vars.basearch);
 }
+
+} // namespace rpmbridge

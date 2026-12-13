@@ -1,6 +1,9 @@
 #include "suggest.h"
 
+#include <iostream>
 #include <regex>
+
+namespace rpmbridge::core {
 
 Asset suggest(toml::table& cfg, const Document& read, const std::string& arch) {
     auto& source = *cfg["source"].as_table();
@@ -38,6 +41,12 @@ Asset suggest(toml::table& cfg, const Document& read, const std::string& arch) {
     if (!source.contains("tag")) {
         source.insert("tag", release_glob(item.tag, true));
     }
+    for (auto key : {"asset", "tag"}) {
+        auto pattern = source[key].value_or(std::string{});
+        if (pattern.find_first_of("*?[") == std::string::npos) {
+            std::cerr << "Exact source." << key << " filter may prevent future updates: " << pattern << '\n';
+        }
+    }
     checksum(item, cfg, read);
     check(!item.digest.empty(), "No release SHA-256. Supply --checksum-url or configure [checksum] manually");
     auto matches = discover(cfg, read);
@@ -51,10 +60,12 @@ std::string release_glob(std::string name, bool tag) {
     check(name.find_first_of("*?[\\\r\n") == std::string::npos,
           "Unusual filename or tag. Specify globs manually");
     std::smatch m;
-    if (std::regex_search(name, m, std::regex("[0-9]+([.][0-9]+)+(-[0-9]+)?"))) {
-        name.replace(m.position(), tag ? std::string::npos : m.length(), "*");
+    if (std::regex_search(name, m, std::regex("([0-9]+([.][0-9]+)+|[0-9]{8})(-[0-9]+)?"))) {
+        name.replace(m.position(), m.length(), "*");
     } else if (tag && std::regex_search(name, m, std::regex("[0-9]+$"))) {
         name.replace(m.position(), std::string::npos, "*");
     }
     return name;
 }
+
+} // namespace rpmbridge::core

@@ -4,9 +4,12 @@
 #include <dnf5/iplugin.hpp>
 #include <libdnf5/conf/vars.hpp>
 #include <map>
+
+namespace rpmbridge::dnf::commands {
 using namespace dnf5;
 
-static const std::map<std::string, std::string> descriptions = {
+namespace {
+const std::map<std::string, std::string> descriptions = {
     {"add", "Inspect a release and save a new source"},
     {"list", "Show enabled and disabled sources"},
     {"info", "Print a source file"},
@@ -16,6 +19,8 @@ static const std::map<std::string, std::string> descriptions = {
     {"enable", "Validate and enable a source"},
     {"disable", "Disable a source without deleting its configuration"},
     {"remove", "Delete a source configuration"}};
+
+} // namespace
 
 void Management::set_parent_command() {
     if (action == "rpmbridge") {
@@ -71,6 +76,7 @@ void Management::pre_configure() {
     get_context().get_base().get_vars()->set("rpmbridge_management", "1");
 }
 
+namespace {
 class Commands final : public IPlugin {
 public:
     using IPlugin::IPlugin;
@@ -79,7 +85,9 @@ public:
 
     const char* get_name() const noexcept override { return "rpmbridge"; }
 
-    PluginVersion get_version() const noexcept override { return {0, 2, 0}; }
+    PluginVersion get_version() const noexcept override {
+        return {RPMBRIDGE_MAJOR, RPMBRIDGE_MINOR, RPMBRIDGE_PATCH};
+    }
 
     const char* const* get_attributes() const noexcept override {
         static constexpr std::array<const char*, 1> attrs{};
@@ -97,34 +105,39 @@ public:
     void finish() noexcept override {}
 };
 
-static std::exception_ptr failure;
+std::exception_ptr failure;
+} // namespace
+
+} // namespace rpmbridge::dnf::commands
+
 extern "C" {
-PluginAPIVersion dnf5_plugin_get_api_version() {
-    return PLUGIN_API_VERSION;
+
+dnf5::PluginAPIVersion dnf5_plugin_get_api_version() {
+    return dnf5::PLUGIN_API_VERSION;
 }
 
 const char* dnf5_plugin_get_name() {
     return "rpmbridge";
 }
 
-PluginVersion dnf5_plugin_get_version() {
-    return {0, 2, 0};
+dnf5::PluginVersion dnf5_plugin_get_version() {
+    return {RPMBRIDGE_MAJOR, RPMBRIDGE_MINOR, RPMBRIDGE_PATCH};
 }
 
-IPlugin* dnf5_plugin_new_instance(ApplicationVersion, Context& ctx) {
+dnf5::IPlugin* dnf5_plugin_new_instance(dnf5::ApplicationVersion, dnf5::Context& ctx) {
     try {
-        return new Commands(ctx);
+        return new rpmbridge::dnf::commands::Commands(ctx);
     } catch (...) {
-        failure = std::current_exception();
+        rpmbridge::dnf::commands::failure = std::current_exception();
         return nullptr;
     }
 }
 
-void dnf5_plugin_delete_instance(IPlugin* p) {
+void dnf5_plugin_delete_instance(dnf5::IPlugin* p) {
     delete p;
 }
 
 std::exception_ptr* dnf5_plugin_get_last_exception() {
-    return &failure;
+    return &rpmbridge::dnf::commands::failure;
 }
 }

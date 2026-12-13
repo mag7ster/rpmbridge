@@ -8,6 +8,8 @@
 #include <iostream>
 #include <regex>
 
+namespace rpmbridge::core {
+
 namespace {
 // Replace just the quoted value. Reparse and compare the entire table before offering the edit.
 std::string replace_filter(std::string text, const char* key, const std::string& pattern) {
@@ -62,6 +64,10 @@ void review_candidates(const Diagnostics& report, const toml::table& cfg, const 
                   "Expected one RPM with external SHA-256");
             auto p = package(assets.front(), scratch, false, true);
             std::cerr << "  " << p->name << "-" << p->version << "-" << p->release << "." << p->arch << '\n';
+            if (auto expected = source["package"].value<std::string>(); expected && *expected != p->name) {
+                std::cerr << "Expected package " << *expected << ", review the source manually.\n";
+                continue;
+            }
             if (!previous.empty() && previous != p->name) {
                 std::cerr << "Package name changed from " << previous << " to " << p->name
                           << ". DNF may not upgrade the installed package.\n";
@@ -102,3 +108,5 @@ void review_candidates(const Diagnostics& report, const toml::table& cfg, const 
         }
     }
 }
+
+} // namespace rpmbridge::core

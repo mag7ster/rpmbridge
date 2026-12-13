@@ -17,9 +17,58 @@
 #include <system_error>
 #include <toml++/toml.hpp>
 
+namespace rpmbridge::dnf::commands {
+
 namespace fs = std::filesystem;
 
-static const fs::path dir = "/etc/rpmbridge/sources.d";
+namespace {
+const fs::path dir = "/etc/rpmbridge/sources.d";
+
+std::string contents(const fs::path& path) {
+    std::ifstream input(path);
+    if (!input) {
+        throw std::runtime_error("Cannot read " + path.string());
+    }
+    return std::string(std::istreambuf_iterator<char>(input), {});
+}
+
+void apply_repair(const fs::path& file, const std::string& original, const std::string& proposed,
+                  bool dry_run, libdnf5::ConfigMain& config) {
+    auto before = toml::parse(original);
+    auto after = toml::parse(proposed);
+    bool filter_only = false;
+    for (auto key : {"asset", "tag"}) {
+        auto expected = before;
+        if (auto* filter = after["source"][key].as_string(); filter && expected["source"][key].is_string()) {
+            expected["source"].as_table()->insert_or_assign(key, filter->get());
+            filter_only |= expected == after;
+        }
+    }
+    if (!filter_only) {
+        throw std::runtime_error("Unexpected changes in worker proposal");
+    }
+    if (dry_run) {
+        return;
+    }
+    std::cout << "Apply changes to " << file << "? " << std::flush;
+    if (!libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
+        return;
+    }
+    FileLock lock(dir, FileLock::Mode::exclusive);
+    if (fs::is_symlink(file) || contents(file) != original) {
+        throw std::runtime_error("Source changed, retry repair");
+    }
+    TemporaryDirectory staging(dir / ".repair-XXXXXX");
+    auto next = staging.path() / "source.toml";
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(next);
+    out << proposed;
+    out.close();
+    fs::permissions(next, fs::status(file).permissions());
+    fs::rename(next, file);
+}
+} // namespace
 
 void Management::run() {
     auto& config = get_context().get_base().get_config();
@@ -30,19 +79,9 @@ void Management::run() {
         throw std::runtime_error("Select a subcommand with dnf rpmbridge --help");
     }
     const auto vars = worker::variables(*get_context().get_base().get_vars());
-    auto cache = [&](const std::string& id) {
-        return (geteuid() == 0 ? fs::path("/var/cache/rpmbridge/work")
-                               : fs::absolute(config.get_cachedir_option().get_value()) / "rpmbridge") /
-               ("rpmbridge-" + id);
-    };
-    auto contents = [](const fs::path& path) {
-        std::ifstream input(path);
-        if (!input) {
-            throw std::runtime_error("Cannot read " + path.string());
-        }
-        return std::string(std::istreambuf_iterator<char>(input), {});
-    };
+    auto cache = [&](const std::string& id) { return worker::cache_path(config, "rpmbridge-" + id); };
     if (action == "list") {
+        std::cout << "ID\tState\tStatus (" << (geteuid() == 0 ? "system" : "user") << " cache)\n";
         for (auto& entry : fs::directory_iterator(dir)) {
             auto file = entry.path().filename();
             bool off = file.string().ends_with(".toml.disabled");
@@ -82,7 +121,8 @@ void Management::run() {
         }
         auto generated = contents(tmp->path() / "source.toml");
         auto suggestion = toml::parse(generated);
-        if (suggestion["trust"]["allow_unsigned"].value_or(false) != allow_unsigned->get_value() ||
+        if (suggestion["source"]["package"].value_or(std::string{}) != package_name ||
+            suggestion["trust"]["allow_unsigned"].value_or(false) != allow_unsigned->get_value() ||
             suggestion.contains("metadata")) {
             throw std::runtime_error("Unexpected trust or download policy in worker output");
         }
@@ -145,40 +185,7 @@ void Management::run() {
             std::cout << "No unambiguous filter change available.\n";
             return;
         }
-        auto before = toml::parse(original);
-        auto after = toml::parse(proposed);
-        bool filter_only = false;
-        for (auto key : {"asset", "tag"}) {
-            auto expected = before;
-            if (auto* filter = after["source"][key].as_string();
-                filter && expected["source"][key].is_string()) {
-                expected["source"].as_table()->insert_or_assign(key, filter->get());
-                filter_only |= expected == after;
-            }
-        }
-        if (!filter_only) {
-            throw std::runtime_error("Unexpected changes in worker proposal");
-        }
-        if (dry->get_value()) {
-            return;
-        }
-        std::cout << "Apply changes to " << file << "? " << std::flush;
-        if (!libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
-            return;
-        }
-        lock.emplace(dir, FileLock::Mode::exclusive);
-        if (fs::is_symlink(file) || contents(file) != original) {
-            throw std::runtime_error("Source changed, retry repair");
-        }
-        TemporaryDirectory staging(dir / ".repair-XXXXXX");
-        auto next = staging.path() / "source.toml";
-        std::ofstream out;
-        out.exceptions(std::ios::failbit | std::ios::badbit);
-        out.open(next);
-        out << proposed;
-        out.close();
-        fs::permissions(next, fs::status(file).permissions());
-        fs::rename(next, file);
+        apply_repair(file, original, proposed, dry->get_value(), config);
     } else if (action == "remove") {
         std::cout << "Remove " << file << "? " << std::flush;
         if (libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
@@ -194,3 +201,5 @@ void Management::run() {
         }
     }
 }
+
+} // namespace rpmbridge::dnf::commands

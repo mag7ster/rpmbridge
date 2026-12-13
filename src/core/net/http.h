@@ -3,6 +3,8 @@
 
 #include <ostream>
 
+namespace rpmbridge::core {
+
 struct SourceUnavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -20,3 +22,5 @@ struct HttpDocument {
 };
 
 HttpDocument revalidate(const std::string& url, HttpDocument previous);
+
+} // namespace rpmbridge::core

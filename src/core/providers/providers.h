@@ -5,6 +5,8 @@
 #include <functional>
 #include <toml++/toml.hpp>
 #include <vector>
+
+namespace rpmbridge::core {
 using Document = std::function<std::string(const std::string&)>;
 
 struct Diagnostics {
@@ -31,3 +33,5 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                             Diagnostics* report = nullptr,
                             std::chrono::sys_seconds now =
                                 std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+
+} // namespace rpmbridge::core

@@ -13,7 +13,91 @@
 #include <map>
 #include <re2/re2.h>
 
+namespace rpmbridge::core {
+
 using jsoncons::json;
+
+namespace {
+json parse_document(const std::string& raw) {
+    try {
+        return json::parse(raw);
+    } catch (const jsoncons::ser_error&) {
+        throw SourceUnavailable("Invalid API JSON");
+    }
+}
+
+std::string asset_digest(const json& digest) {
+    if (!digest.is_null() && !digest.is_string()) {
+        throw SourceUnavailable("Expected string digest");
+    }
+    return digest.is_null() ? "" : digest.as<std::string>();
+}
+
+uint64_t asset_size(const json& size) {
+    if (!size.is_null() && !size.is<uint64_t>()) {
+        throw SourceUnavailable("Expected unsigned package size");
+    }
+    return size.is_null() ? 0 : size.as<uint64_t>();
+}
+
+json release_field(const toml::table& p, const json& row, const std::string& key) {
+    if (p.contains(key)) {
+        auto values = jsoncons::jsonpath::json_query(row, p[key].value_or(std::string{}));
+        if (values.size() > 1) {
+            throw SourceUnavailable("Multiple matches for profile." + key);
+        }
+        if (!values.empty() && !values.at(0).is_null()) {
+            auto& value = values.at(0);
+            if (key == "tag" || key == "name" || key == "link") {
+                if (!value.is_string()) {
+                    throw SourceUnavailable("Expected string for profile." + key);
+                }
+                auto text = value.as<std::string>();
+                if (text.empty() || text.size() > 8192 ||
+                    std::ranges::any_of(text, [](unsigned char c) { return c < 32 || c == 127; })) {
+                    throw SourceUnavailable("Invalid release field " + key);
+                }
+            }
+            return value;
+        }
+    }
+    if (key == "name" || key == "link" || key == "tag") {
+        throw SourceUnavailable("Missing profile." + key + " in release API");
+    }
+    return json(jsoncons::null_type{});
+}
+
+void find_checksums(const toml::table& p, const json& entries, std::vector<Asset>& result) {
+    if (std::ranges::none_of(result, [](const auto& a) { return a.digest.empty(); })) {
+        return;
+    }
+    static const RE2 manifest(R"((?i)(?:.*[._-])?(?:sha256sums?|checksums)(?:[.]txt|[.]sha256)?)");
+    std::vector<std::string> files;
+    std::map<std::string, std::vector<std::string>> sidecars;
+    for (auto& entry : entries.array_range()) {
+        auto name = release_field(p, entry, "name").as<std::string>();
+        if (name.ends_with(".rpm.sha256") || name.ends_with(".rpm.sha256sum")) {
+            sidecars[name.substr(0, name.rfind('.'))].push_back(
+                release_field(p, entry, "link").as<std::string>());
+        } else if (RE2::FullMatch(name, manifest)) {
+            files.push_back(release_field(p, entry, "link").as<std::string>());
+        }
+    }
+    for (auto& item : result) {
+        if (!item.digest.empty()) {
+            continue;
+        }
+        auto match = sidecars.find(item.name);
+        item.sidecar = match != sidecars.end();
+        const auto& matches = item.sidecar ? match->second : files;
+        check(matches.size() <= 1, "Multiple checksum files for " + item.name + ". Specify --checksum-url");
+        if (!matches.empty()) {
+            check(matches.front().starts_with("https://"), "Expected HTTPS checksum URL");
+            item.checksum_url = matches.front();
+        }
+    }
+}
+} // namespace
 
 void validate_paths(const toml::table& cfg) {
     for (auto key : {"items", "link", "digest", "size_path"}) {
@@ -53,42 +137,13 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
     auto tag = src["tag"].value_or(std::string("*"));
     const bool include_prereleases = src["include_prereleases"].value_or(false);
     auto asset = src["asset"].value_or(std::string("*.rpm"));
-    auto field = [&](const json& row, const std::string& key) {
-        if (p.contains(key)) {
-            auto values = jsoncons::jsonpath::json_query(row, p[key].value_or(std::string{}));
-            check(values.size() <= 1, "Multiple matches for profile." + key);
-            if (!values.empty() && !values.at(0).is_null()) {
-                auto& value = values.at(0);
-                if (key == "tag" || key == "name" || key == "link") {
-                    if (!value.is_string()) {
-                        throw SourceUnavailable("Expected string for profile." + key);
-                    }
-                    auto text = value.as<std::string>();
-                    check(!text.empty() && text.size() <= 8192 &&
-                              text.find_first_of("\x7f") == std::string::npos &&
-                              std::ranges::none_of(text, [](unsigned char c) { return c < 32; }),
-                          "Invalid release field " + key);
-                }
-                return value;
-            }
-        }
-        if (key == "name" || key == "link" || key == "tag") {
-            throw SourceUnavailable("Missing profile." + key + " in release API");
-        }
-        return json(jsoncons::null_type{});
-    };
     std::string previous;
     for (int page = 1; page <= 10; ++page) {
         auto raw = read(expand(url, "{page}", std::to_string(page)));
         if (raw == previous) {
             break;
         }
-        json rows;
-        try {
-            rows = json::parse(raw);
-        } catch (const jsoncons::ser_error&) {
-            throw SourceUnavailable("Invalid release API JSON");
-        }
+        auto rows = parse_document(raw);
         if (!rows.is_array()) {
             throw SourceUnavailable("Expected release array");
         }
@@ -96,7 +151,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             break;
         }
         for (auto& release : rows.array_range()) {
-            auto draft = field(release, "draft"), pre = field(release, "prerelease");
+            auto draft = release_field(p, release, "draft"), pre = release_field(p, release, "prerelease");
             if ((!draft.is_null() && !draft.is_bool()) || (!pre.is_null() && !pre.is_bool())) {
                 throw SourceUnavailable("Expected boolean release flags");
             }
@@ -104,7 +159,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                 (!include_prereleases && !pre.is_null() && pre.as<bool>())) {
                 continue;
             }
-            auto version = field(release, "tag").as<std::string>();
+            auto version = release_field(p, release, "tag").as<std::string>();
             bool other_tag = fnmatch(tag.c_str(), version.c_str(), 0);
             if (other_tag && (!report || !report->tag.empty() || asset == "*.rpm" || asset == "*")) {
                 continue;
@@ -112,7 +167,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             auto entries = jsoncons::jsonpath::json_query(release, p["assets"].value_or(std::string{}));
             std::vector<Asset> result;
             for (auto& entry : entries.array_range()) {
-                auto name = field(entry, "name").as<std::string>();
+                auto name = release_field(p, entry, "name").as<std::string>();
                 bool other_asset = fnmatch(asset.c_str(), name.c_str(), 0);
                 if (report && name.ends_with(".rpm") && (other_tag ? !other_asset : other_asset) &&
                     (report->tag.empty() || report->tag == version)) {
@@ -128,10 +183,9 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                 if (other_tag || other_asset) {
                     continue;
                 }
-                auto digest = field(entry, "digest"), size = field(entry, "size");
-                result.push_back({field(entry, "link").as<std::string>(),
-                                  digest.is_null() ? "" : digest.as<std::string>(),
-                                  size.is_null() ? 0 : size.as<uint64_t>(), name, version});
+                auto digest = release_field(p, entry, "digest"), size = release_field(p, entry, "size");
+                result.push_back({release_field(p, entry, "link").as<std::string>(), asset_digest(digest),
+                                  asset_size(size), name, version});
             }
             if (result.empty()) {
                 continue;
@@ -141,7 +195,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                 report->candidates.clear();
             }
             if (age.count()) {
-                auto date = field(release, "published_at");
+                auto date = release_field(p, release, "published_at");
                 auto text = date.is_string() ? date.as<std::string>() : "";
                 std::unique_ptr<GDateTime, decltype(&g_date_time_unref)> published{
                     text.contains('\0') ? nullptr : g_date_time_new_from_iso8601(text.c_str(), nullptr),
@@ -166,35 +220,8 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                 }
             }
             check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
-            if (!cfg["checksum"]["provider"] &&
-                std::ranges::any_of(result, [](auto& a) { return a.digest.empty(); })) {
-                static const RE2 manifest(
-                    R"((?i)(?:.*[._-])?(?:sha256sums?|checksums)(?:[.]txt|[.]sha256)?)");
-                std::vector<std::string> files;
-                std::map<std::string, std::vector<std::string>> sidecars;
-                for (auto& entry : entries.array_range()) {
-                    auto name = field(entry, "name").as<std::string>();
-                    if (name.ends_with(".rpm.sha256") || name.ends_with(".rpm.sha256sum")) {
-                        sidecars[name.substr(0, name.rfind('.'))].push_back(
-                            field(entry, "link").as<std::string>());
-                    } else if (RE2::FullMatch(name, manifest)) {
-                        files.push_back(field(entry, "link").as<std::string>());
-                    }
-                }
-                for (auto& item : result) {
-                    if (!item.digest.empty()) {
-                        continue;
-                    }
-                    auto match = sidecars.find(item.name);
-                    item.sidecar = match != sidecars.end();
-                    const auto& matches = item.sidecar ? match->second : files;
-                    check(matches.size() <= 1,
-                          "Multiple checksum files for " + item.name + ". Specify --checksum-url");
-                    if (!matches.empty()) {
-                        check(matches.front().starts_with("https://"), "Expected HTTPS checksum URL");
-                        item.checksum_url = matches.front();
-                    }
-                }
+            if (!cfg["checksum"]["provider"]) {
+                find_checksums(p, entries, result);
             }
             return result;
         }
@@ -221,7 +248,7 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagno
         auto body = read(url);
         auto link = [&](const std::string& value) { return resolve(url, expand(pattern, "{url}", value)); };
         if (provider == "json") {
-            auto doc = json::parse(body);
+            auto doc = parse_document(body);
             auto rows = jsoncons::jsonpath::json_query(doc, src["items"].value_or(std::string{}));
             for (auto& row : rows.array_range()) {
                 auto get = [&](const std::string& name) {
@@ -229,13 +256,17 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagno
                         return json(jsoncons::null_type{});
                     }
                     auto values = jsoncons::jsonpath::json_query(row, src[name].value_or(std::string{}));
-                    check(values.size() == 1, "Expected one match for source." + name);
+                    if (values.size() != 1) {
+                        throw SourceUnavailable("Expected one match for source." + name);
+                    }
                     return values.at(0);
                 };
                 auto digest = get("digest"), size = get("size_path");
-                result.push_back({link(get("link").as<std::string>()),
-                                  digest.is_null() ? "" : digest.as<std::string>(),
-                                  size.is_null() ? 0 : size.as<uint64_t>()});
+                auto href = get("link");
+                if (!href.is_string() || href.as<std::string>().empty()) {
+                    throw SourceUnavailable("Expected JSON link");
+                }
+                result.push_back({link(href.as<std::string>()), asset_digest(digest), asset_size(size)});
             }
         } else {
             std::vector<std::string> values;
@@ -284,3 +315,5 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagno
     }
     return result;
 }
+
+} // namespace rpmbridge::core

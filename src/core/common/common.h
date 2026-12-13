@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <string>
 
+namespace rpmbridge::core {
+
 struct Asset {
     std::string url, digest;
     uint64_t size;
@@ -16,3 +18,5 @@ inline void check(bool ok, const std::string& message) {
         throw std::runtime_error(message);
     }
 }
+
+} // namespace rpmbridge::core

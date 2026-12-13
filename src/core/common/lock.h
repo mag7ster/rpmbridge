@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <utility>
 
+namespace rpmbridge {
+
 class FileLock {
 public:
     enum class Mode { shared, exclusive, try_exclusive, writer };
@@ -43,3 +45,5 @@ public:
 private:
     int fd;
 };
+
+} // namespace rpmbridge

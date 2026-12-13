@@ -28,6 +28,8 @@ Only these two names are accepted. Environment variables are never read from the
 
 ## Discovery
 
+For release providers, `source.package = "myapp"` requires the exact RPM name in every selected header. A mismatch makes the entire source unavailable for this operation. The [add command](commands.md) sets this field automatically. Omit it for hand-written sources that intentionally provide several package names.
+
 | source.provider | Required fields | Optional fields |
 | --- | --- | --- |
 | github, codeberg | repository | host, tag, asset, include_prereleases |
@@ -126,23 +128,6 @@ This disables DNF package signature checks for **all packages and future updates
 
 The exception applies to release profiles and to direct URLs with an independently verified digest pinned via `checksum.provider = "config"`. Update both the direct URL and pin for each new version. Mirror lists and metalinks are incompatible with this setting.
 
-## Source management
-
-`dnf rpmbridge add URL` reads releases and RPM headers, prints a suggested TOML file and asks before saving. The package name determines the source ID, with punctuation other than hyphens replaced by underscores. Existing IDs are never overwritten. Use `--dry-run` for a preview. Review inferred globs because naming conventions vary. Override them with `--tag` and `--asset`. If the release API lacks SHA-256, use `--checksum-url SHA256SUMS` for a manifest published beside the RPM.
-
-| Command after `dnf rpmbridge` | Action |
-| --- | --- |
-| `list` | Show source IDs and status |
-| `info ID` | Display the path and TOML |
-| `validate ID` | Check the TOML and profile offline |
-| `check ID` | Refresh diagnostics and inspect RPM headers and signature presence |
-| `repair ID [--dry-run]` | Preview a filter change and ask before saving |
-| `disable ID` | Rename the file to `ID.toml.disabled` |
-| `enable ID` | Validate and restore the file |
-| `remove ID` | Confirm deletion of the file, leaving installed packages in place |
-
-Use sudo for changes. Signature presence does not establish trust. DNF verifies packages during a transaction.
-
 ## Minimum release age
 
 To wait three days before offering a release through DNF, add this setting to the source file. If it already has a `[trust]` section, add the key there.
@@ -159,22 +144,6 @@ GitHub, GitLab and Forgejo profiles support this setting. Custom release profile
 Discovery selects the first matching release in API order old enough at refresh time. Missing or invalid dates make a release ineligible. If none qualify, rpmbridge reports the source as unavailable. Use `dnf rpmbridge check ID` for current details or `dnf rpmbridge list` for the cached status. Use `dnf --refresh check-upgrade` to refresh before the hourly cache expires.
 
 The delay uses the publisher's release timestamp. Replacing a file in an existing release does not restart the timer. The delay also postpones security fixes.
-
-## Source diagnostics
-
-`list` reads cached status offline. Root and regular users have separate caches. Run `sudo dnf rpmbridge list` to see the status from system upgrades. An unchecked source has no recorded status for the current configuration and DNF target.
-
-Release discovery follows API order. A warning identifies an earlier entry in the feed with RPMs outside the asset filter or a matching filename under a different tag. This can indicate a rename, another product or an intentional version pin. The configured filters still determine which packages DNF sees. Archive warnings do not disable repositories or change their URLs.
-
-Run `dnf rpmbridge check ID` to inspect candidates. Use `dnf rpmbridge repair ID --dry-run` to preview a change. Repair considers one release and inspects at most five candidates using header ranges and external SHA-256. It offers an edit only for a single candidate with a compatible architecture and an unambiguous new filter. Review the package name and origin carefully, particularly for unsigned sources. A renamed package may require a separate installation. Multiple candidates, pinned checksums or simultaneous changes to both tag and filename may require manual editing.
-
-Run `sudo dnf rpmbridge repair ID` to confirm the displayed change. As with other DNF commands, `-y` accepts the prompt. Repair edits one filter atomically, preserves comments and leaves trust settings unchanged. It never installs packages.
-
-## Unavailable sources
-
-During metadata preparation, rpmbridge skips an unavailable source for the current DNF operation with a warning. This includes connection failures, timeouts, missing remote files, HTTP 429, server failures, malformed release JSON and missing required release fields. To require a source, run `dnf --setopt=rpmbridge-myapp.skip_if_unavailable=false upgrade`. Use `dnf rpmbridge check myapp` to diagnose the failure.
-
-Invalid configurations, failed certificate checks and corrupt metadata still raise errors. A failed refresh does not replace the previous cache. Use `dnf -C` to request cached metadata. DNF handles failures during the actual package download.
 
 ## Release profiles
 

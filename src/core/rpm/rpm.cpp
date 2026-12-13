@@ -13,8 +13,11 @@
 #include <rpm/rpmio.h>
 #include <utility>
 
+namespace rpmbridge::core {
+
 namespace fs = std::filesystem;
 
+namespace {
 constexpr size_t max_header = 16 << 20;
 
 std::string header(const Asset& a) {
@@ -53,7 +56,7 @@ Package load(const fs::path& path, const Asset& a) {
     return p;
 }
 
-static void report_signature(const fs::path& path) {
+void report_signature(const fs::path& path) {
     auto fd = Fopen(path.c_str(), "r.ufdio");
     check(fd != nullptr, "Cannot open RPM signature header");
     auto sig = Fseek(fd, 96, SEEK_SET) == 0 ? headerRead(fd, HEADER_MAGIC_YES) : nullptr;
@@ -71,6 +74,8 @@ static void report_signature(const fs::path& path) {
     }
 }
 
+} // namespace
+
 Package package(Asset a, const Cache& cache, bool full, bool inspect) {
     check(a.url.starts_with("https://") && a.url.find_first_of(" \t\r\n") == std::string::npos &&
               a.url.find('\0') == std::string::npos,
@@ -78,9 +83,19 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
     check(a.digest.empty() || std::regex_match(a.digest, std::regex("[0-9a-f]{64}")), "Invalid SHA-256");
     auto cached = cache.root / (a.digest + ".header");
     auto path = cache.workdir() / "prefix.rpm";
+    Package p(nullptr, cr_package_free);
     if (!a.digest.empty() && a.size && fs::exists(cached)) {
-        path = cached;
-    } else {
+        try {
+            p = load(cached, a);
+            check(a.size > fs::file_size(cached), "Invalid cached RPM size");
+            path = cached;
+        } catch (const std::runtime_error& e) {
+            std::cerr << "Discarding damaged RPM header: " << e.what() << '\n';
+            p.reset();
+            fs::remove(cached);
+        }
+    }
+    if (!p) {
         std::string prefix;
         if (a.size && !a.digest.empty()) {
             try {
@@ -101,7 +116,7 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
             output.close();
             check(!a.size || a.size == fs::file_size(rpm), "Size mismatch");
             a.size = fs::file_size(rpm);
-            auto p = load(rpm, a);
+            p = load(rpm, a);
             check(a.digest.empty() || a.digest == p->pkgId, "SHA-256 mismatch");
             a.digest = p->pkgId;
             cached = cache.root / (a.digest + ".header");
@@ -113,8 +128,8 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
             fs::remove(rpm);
         }
         writefile(path, prefix);
+        p = load(path, a);
     }
-    auto p = load(path, a);
     check(a.size > fs::file_size(path) && a.size <= INT64_MAX, "Invalid RPM size");
     if (inspect) {
         report_signature(path);
@@ -128,3 +143,5 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
     p->size_package = a.size;
     return p;
 }
+
+} // namespace rpmbridge::core

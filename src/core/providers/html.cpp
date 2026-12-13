@@ -5,6 +5,8 @@
 #include <lexbor/selectors/selectors.h>
 #include <memory>
 
+namespace rpmbridge::core {
+
 namespace {
 const lxb_char_t* bytes(const std::string& s) {
     return reinterpret_cast<const lxb_char_t*>(s.data());
@@ -54,3 +56,5 @@ std::vector<std::string> html_links(const std::string& body, const std::string& 
           "CSS selector failed");
     return std::move(result.values);
 }
+
+} // namespace rpmbridge::core

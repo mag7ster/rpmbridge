@@ -3,6 +3,8 @@
 #include <string>
 #include <string_view>
 
+namespace rpmbridge {
+
 inline std::array<std::string, 3> metadata_files(std::string_view index) {
     std::array<std::string, 3> names{"-primary.xml.gz", "-filelists.xml.gz", "-other.xml.gz"};
     for (auto& suffix : names) {
@@ -18,3 +20,5 @@ inline std::array<std::string, 3> metadata_files(std::string_view index) {
     }
     return names;
 }
+
+} // namespace rpmbridge

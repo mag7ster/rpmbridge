@@ -9,6 +9,8 @@
 #include <regex>
 #include <set>
 
+namespace rpmbridge::core {
+
 std::chrono::seconds min_release_age(const toml::table& cfg) {
     auto field = cfg["trust"]["min_release_age"];
     if (!field) {
@@ -40,7 +42,7 @@ void validate(const toml::table& cfg) {
     auto src = cfg["source"]["provider"].value_or(std::string{});
     auto sum = cfg["checksum"]["provider"].value_or(std::string("api"));
     bool release = !sources.contains(src);
-    const Keys release_keys = {"host", "repository", "asset", "tag"};
+    const Keys release_keys = {"host", "repository", "asset", "tag", "package"};
     const auto& fields = release ? release_keys : sources.at(src);
     auto age = min_release_age(cfg);
     check(!age.count() || release, "trust.min_release_age requires a release provider");
@@ -100,6 +102,9 @@ void validate(const toml::table& cfg) {
     }
     if (sum == "file") {
         need("checksum", "checksum_url");
+    }
+    if (auto name = cfg["source"]["package"].value<std::string>()) {
+        check(std::regex_match(*name, std::regex("[A-Za-z0-9_][A-Za-z0-9_.+-]*")), "Invalid source.package");
     }
     if (auto repo = cfg["source"]["repository"].value<std::string>()) {
         auto pattern = src != "github" && src != "forgejo" && src != "codeberg" && src != "gitea"
@@ -181,3 +186,5 @@ void expand_variables(toml::table& cfg, const Variables& vars) {
     }
     expand_field("checksum", "checksum_url");
 }
+
+} // namespace rpmbridge::core

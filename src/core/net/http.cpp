@@ -4,6 +4,9 @@
 #include <curl/curl.h>
 #include <memory>
 
+namespace rpmbridge::core {
+
+namespace {
 struct Response {
     CURL* handle;
     size_t limit;
@@ -33,9 +36,9 @@ size_t consume(char* data, size_t size, size_t n, void* arg) noexcept {
     return bytes;
 }
 
-static std::string request(const std::string& url, size_t limit, std::string range, uint64_t total,
-                           std::ostream* out, Asset* asset, const std::string& header,
-                           HttpDocument* document = nullptr) {
+std::string request(const std::string& url, size_t limit, std::string range, uint64_t total,
+                    std::ostream* out, Asset* asset, const std::string& header,
+                    HttpDocument* document = nullptr) {
     check(url.starts_with("https://") && url.find_first_of(" \r\n\t") == std::string::npos &&
               url.find('\0') == std::string::npos,
           "Expected HTTPS URL");
@@ -54,7 +57,7 @@ static std::string request(const std::string& url, size_t limit, std::string ran
         set(CURLOPT_HTTPHEADER, headers.get());
     }
     set(CURLOPT_URL, url.c_str());
-    set(CURLOPT_USERAGENT, "rpmbridge/0.2");
+    set(CURLOPT_USERAGENT, "rpmbridge/" RPMBRIDGE_VERSION);
     set(CURLOPT_FOLLOWLOCATION, 1L);
     set(CURLOPT_MAXREDIRS, 6L);
     set(CURLOPT_PROTOCOLS_STR, "https");
@@ -145,6 +148,8 @@ static std::string request(const std::string& url, size_t limit, std::string ran
     return r.body;
 }
 
+} // namespace
+
 std::string fetch(const std::string& url, size_t limit, std::string range, uint64_t total,
                   std::ostream* out) {
     return request(url, limit, std::move(range), total, out, nullptr, "");
@@ -161,3 +166,5 @@ HttpDocument revalidate(const std::string& url, HttpDocument previous) {
     previous.body = request(url, 8388608, "", 0, nullptr, nullptr, "", &previous);
     return previous;
 }
+
+} // namespace rpmbridge::core

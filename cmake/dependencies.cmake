@@ -1,6 +1,12 @@
 # The packaging script fetches archives before rpmbuild enters its offline phase.
 function(dependency owner name version hash)
     set(file "${CMAKE_CURRENT_LIST_DIR}/../.deps/${name}-${version}.tar.gz")
+    if(CMAKE_SCRIPT_MODE_FILE AND EXISTS "${file}")
+        file(SHA256 "${file}" actual)
+        if(actual STREQUAL hash)
+            return()
+        endif()
+    endif()
     if(CMAKE_SCRIPT_MODE_FILE)
         file(DOWNLOAD "https://codeload.github.com/${owner}/${name}/tar.gz/refs/tags/v${version}"
              "${file}" EXPECTED_HASH "SHA256=${hash}" TLS_VERIFY ON TIMEOUT 120)
