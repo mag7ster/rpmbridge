@@ -26,6 +26,7 @@ const cache = tmp + '/cache';
 let scenario = 'valid', manifestRequests = 0, conditional = 0, full = 0, ranges = 0;
 let url, server;
 const waiting = [];
+const targetRequests = [];
 const files = [];
 try {
     execFileSync('openssl',
@@ -37,11 +38,17 @@ try {
     copyFileSync(tmp + '/cert', anchor);
     execFileSync('update-ca-trust', [ 'extract' ]);
     server = createServer({cert : readFileSync(anchor), key : readFileSync(tmp + '/key')}, (req, res) => {
+        if (/^\/fc[0-9]+\/\w+\/manifest$/.test(req.url)) {
+            targetRequests.push(req.url);
+            return res.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
+        }
         if (req.url === '/unavailable')
             return res.writeHead(503).end();
         if (req.url === '/app.sha256')
             return res.end(sha(rpm) + '\n');
         if (req.url.startsWith('/parallel-')) {
+            if (waiting.length === 2)
+                return res.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
             waiting.push(res);
             if (waiting.length === 2)
                 for (const reply of waiting)
@@ -141,7 +148,7 @@ try {
             promisify(execFile)('dnf', [ '-y', 'rpmbridge', ...args ], {timeout : 15000});
         const add = [ 'add', url + '/a/b', '--provider=forgejo' ];
         await assert.rejects(command(...add, '--dry-run'), /Multiple RPMs/);
-        add.push('--asset=app-*.rpm');
+        add.push('--asset=app-*.${basearch}.rpm');
         scenario = 'ambiguous';
         await assert.rejects(command(...add, '--dry-run'), /Multiple checksum files/);
         scenario = 'sidecar';
@@ -151,6 +158,7 @@ try {
         await assert.rejects(command(...add.slice(0, -1), '--asset=' + literal, '--dry-run'), /No RPM found/);
         const preview = await command(...add, '--dry-run');
         assert.match(preview.stdout, /desktop-v\*/);
+        assert(preview.stdout.includes('app-*.${basearch}.rpm'));
         const id = preview.stderr.match(/Source ID: ([a-zA-Z0-9_-]+)/)[1];
         const path = '/etc/rpmbridge/sources.d/' + id + '.toml';
         assert(!existsSync(path) && !existsSync(path + '.disabled'));
@@ -173,7 +181,7 @@ try {
         await command('disable', id);
         assert((await command('list')).stdout.includes(id + '\tdisabled'));
         await command('enable', id);
-        assert((await command('info', id)).stdout.includes('app-*.rpm'));
+        assert((await command('info', id)).stdout.includes('app-*.${basearch}.rpm'));
         writeFileSync(path, 'broken');
         await assert.rejects(command('validate', id));
         await command('disable', id);
@@ -208,6 +216,15 @@ try {
         await promisify(execFile)('dnf', [...names.map(n => '--repo=rpmbridge-' + n), 'repoquery' ],
                                   {timeout : 15000});
         assert.equal(waiting.length, 2);
+        const target = 'target-' + process.pid;
+        const targetPath = '/etc/rpmbridge/sources.d/' + target + '.toml';
+        writeFileSync(targetPath, cfg.replace('/manifest', '/fc${releasever}/${basearch}/manifest'), {flag: 'wx'});
+        files.push(targetPath);
+        const query = (...options) => promisify(execFile)('dnf', [...options, '--repo=rpmbridge-' + target, 'repoquery']);
+        assert((await query('--releasever=44')).stdout.includes(packageName));
+        await assert.rejects(query('--releasever=45', '-C'), /No cached metadata/);
+        assert((await query('--releasever=45')).stdout.includes(packageName));
+        assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest', '/fc45/x86_64/manifest']);
         const offline = 'outage-' + process.pid;
         const offlinePath = '/etc/rpmbridge/sources.d/' + offline + '.toml';
         writeFileSync(offlinePath, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});

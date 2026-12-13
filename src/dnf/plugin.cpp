@@ -117,6 +117,7 @@ public:
             }
             options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
         };
+        const auto vars = worker::variables(*get_base().get_vars());
         for (auto& [file, repo] : sources) {
             if (!repo->is_enabled()) {
                 continue;
@@ -130,7 +131,7 @@ public:
             try {
                 std::ifstream input(file);
                 std::string text(std::istreambuf_iterator<char>(input), {});
-                auto key = sha(text);
+                auto key = source_key(text, vars);
                 auto config = toml::parse(text);
                 auto allow_unsigned = config["trust"]["allow_unsigned"].value_or(false);
                 if (allow_unsigned &&
@@ -141,9 +142,9 @@ public:
                             : (refresh || repo->is_expired())                 ? "refresh"
                                                                               : "normal";
                 bool skip = cfg.get_skip_if_unavailable_option().get_value();
-                auto task = std::async(std::launch::async, [file = file, root, mode, key, skip] {
+                auto task = std::async(std::launch::async, [file = file, root, mode, key, skip, vars] {
                     try {
-                        return worker::prepare(file, root, mode, key, skip);
+                        return worker::prepare(vars, file, root, mode, key, skip);
                     } catch (const std::exception& e) {
                         throw std::runtime_error(file.string() + ": " + e.what());
                     }

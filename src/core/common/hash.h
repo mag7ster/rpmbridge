@@ -1,4 +1,6 @@
 #pragma once
+#include "variables.h"
+
 #include <array>
 #include <openssl/sha.h>
 #include <string>
@@ -14,4 +16,11 @@ inline std::string sha(std::string_view data) {
         result += "0123456789abcdef"[b & 15];
     }
     return result;
+}
+
+inline std::string source_key(std::string_view text, const Variables& vars) {
+    if (!text.contains("${")) {
+        return sha(text);
+    }
+    return sha(std::string(text) + '\0' + vars.releasever + '\0' + vars.basearch);
 }

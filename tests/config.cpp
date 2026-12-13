@@ -73,3 +73,26 @@ TEST_F(Validation, RejectsHostCredentials) {
     source.insert_or_assign("host", "https://user@example.com");
     EXPECT_THROW(validate(toml::table{{"source", source}}), std::runtime_error);
 }
+
+TEST_F(Validation, ExpandsReleaseAndArchitectureInSourceAndChecksum) {
+    auto cfg = config("sidecar");
+    cfg["source"].as_table()->insert_or_assign("url",
+                                               "https://example.org/fc${releasever}/app.${basearch}.rpm");
+    cfg["checksum"].as_table()->insert_or_assign("checksum_url", "fc${releasever}/{name}.sha256");
+    expand_variables(cfg, {"44", "x86_64"});
+    validate(cfg);
+    EXPECT_EQ(cfg["source"]["url"].value_or(std::string{}), "https://example.org/fc44/app.x86_64.rpm");
+    EXPECT_EQ(cfg["checksum"]["checksum_url"].value_or(std::string{}), "fc44/{name}.sha256");
+}
+
+TEST_F(Validation, RejectsInvalidVariableNamesAndValues) {
+    for (auto asset : {"app.${arch}.rpm", "app.${basearch.rpm", "app.${HOME}.rpm"}) {
+        auto cfg = config("html");
+        cfg["source"].as_table()->insert("asset", asset);
+        EXPECT_THROW(expand_variables(cfg, {"44", "x86_64"}), std::runtime_error);
+    }
+    auto cfg = config("html");
+    cfg["source"].as_table()->insert("asset", "app.${basearch}.rpm");
+    EXPECT_THROW(expand_variables(cfg, {"44", "*"}), std::runtime_error);
+    EXPECT_THROW(expand_variables(cfg, {}), std::runtime_error);
+}

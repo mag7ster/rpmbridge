@@ -115,3 +115,35 @@ void validate(const toml::table& cfg) {
               "trust.allow_unsigned requires a release profile or a direct URL with pinned checksum.sha256");
     }
 }
+
+void expand_variables(toml::table& cfg, const Variables& vars) {
+    auto expand_field = [&](const char* section, const char* field) {
+        auto* node = cfg[section][field].as_string();
+        if (!node) {
+            return;
+        }
+        auto& text = node->get();
+        size_t pos = 0;
+        while ((pos = text.find("${", pos)) != std::string::npos) {
+            auto end = text.find('}', pos + 2);
+            check(end != std::string::npos, std::string("Unclosed variable in ") + section + "." + field);
+            auto name = text.substr(pos + 2, end - pos - 2);
+            check(name == "releasever" || name == "basearch",
+                  "Unknown variable ${" + name + "}. Use ${releasever} or ${basearch}");
+            const auto& value = name == "releasever" ? vars.releasever : vars.basearch;
+            check(!value.empty(),
+                  "Missing " + name + ". Run dnf rpmbridge validate with the correct DNF settings");
+            check(value != "." && value != ".." &&
+                      value.find_first_not_of(
+                          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==
+                          std::string::npos,
+                  "Invalid DNF " + name);
+            text.replace(pos, end - pos + 1, value);
+            pos += value.size();
+        }
+    };
+    for (auto field : {"asset", "tag", "url", "template", "repository", "host"}) {
+        expand_field("source", field);
+    }
+    expand_field("checksum", "checksum_url");
+}

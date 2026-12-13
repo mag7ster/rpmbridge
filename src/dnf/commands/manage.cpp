@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <libdnf5-cli/utils/userconfirm.hpp>
+#include <libdnf5/conf/vars.hpp>
 #include <optional>
 #include <regex>
 #include <sys/stat.h>
@@ -38,17 +39,19 @@ void Management::run() {
         }
         return;
     }
+    const auto vars = worker::variables(*get_context().get_base().get_vars());
     auto id = target->get_value().at(0);
     std::string package_name;
     std::optional<TemporaryDirectory> tmp;
     if (action == "add") {
         tmp.emplace("/tmp/rpmbridge-XXXXXX");
-        worker::suggest(tmp->path(), {.url = id,
-                                      .provider = provider.get_value(),
-                                      .asset = asset.get_value(),
-                                      .tag = tag.get_value(),
-                                      .checksum_url = checksum.get_value(),
-                                      .allow_unsigned = allow_unsigned->get_value()});
+        worker::suggest(vars, tmp->path(),
+                        {.url = id,
+                         .provider = provider.get_value(),
+                         .asset = asset.get_value(),
+                         .tag = tag.get_value(),
+                         .checksum_url = checksum.get_value(),
+                         .allow_unsigned = allow_unsigned->get_value()});
         std::ifstream result(tmp->path() / "id");
         if (!std::getline(result, id) || !std::getline(result, package_name) ||
             !std::regex_match(package_name, std::regex("[A-Za-z0-9_][A-Za-z0-9_.+-]*"))) {
@@ -100,10 +103,10 @@ void Management::run() {
     if (action == "info") {
         std::cout << file << '\n' << std::ifstream(file).rdbuf();
     } else if (action == "validate") {
-        worker::validate(file);
+        worker::validate(vars, file);
     } else if (action == "check") {
         TemporaryDirectory scratch("/tmp/rpmbridge-XXXXXX");
-        worker::inspect(file, scratch.path());
+        worker::inspect(vars, file, scratch.path());
     } else if (action == "remove") {
         std::cout << "Remove " << file << "? " << std::flush;
         if (libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
@@ -112,7 +115,7 @@ void Management::run() {
     } else {
         auto dest = action == "enable" ? on : off;
         if (action == "enable") {
-            worker::validate(file);
+            worker::validate(vars, file);
         }
         if (file != dest && renameat2(AT_FDCWD, file.c_str(), AT_FDCWD, dest.c_str(), RENAME_NOREPLACE)) {
             throw std::system_error(errno, std::generic_category(), "Cannot rename source");

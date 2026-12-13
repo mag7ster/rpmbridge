@@ -16,11 +16,18 @@ int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "";
     try {
         alarm(180);
+        Variables vars;
+        if (argc >= 5 && std::string_view(argv[argc - 3]) == "--target") {
+            vars = {argv[argc - 2], argv[argc - 1]};
+            argc -= 3;
+        }
         if (mode == "--check" && (argc == 3 || argc == 4)) {
             if (argc == 4) {
                 profile_dir = argv[3];
             }
-            validate(toml::parse_file(argv[2]));
+            auto cfg = toml::parse_file(argv[2]);
+            expand_variables(cfg, vars);
+            validate(cfg);
         } else if (mode == "--suggest" && argc == 9) {
             fs::path root = argv[2];
             auto source = from_url(argv[3], argv[4]);
@@ -41,9 +48,9 @@ int main(int argc, char** argv) {
             text << cfg;
             auto file = root / "source.toml";
             writefile(file, text.str());
-            prepare(file, root / "cache", PrepareMode::suggest, sha(text.str()));
+            prepare(file, root / "cache", PrepareMode::suggest, source_key(text.str(), vars), vars);
         } else if (mode == "--inspect" && argc == 4) {
-            prepare(argv[2], argv[3], PrepareMode::inspect, sha(readfile(argv[2])));
+            prepare(argv[2], argv[3], PrepareMode::inspect, source_key(readfile(argv[2]), vars), vars);
         } else if (argc == 5) {
             const std::string_view action = argv[3];
             if (action != "normal" && action != "refresh" && action != "offline") {
@@ -52,7 +59,7 @@ int main(int argc, char** argv) {
             auto policy = action == "normal"    ? PrepareMode::normal
                           : action == "offline" ? PrepareMode::offline
                                                 : PrepareMode::refresh;
-            prepare(argv[1], argv[2], policy, argv[4]);
+            prepare(argv[1], argv[2], policy, argv[4], vars);
         } else {
             throw std::runtime_error("Usage: prepare --check FILE | prepare FILE CACHE MODE SHA256");
         }

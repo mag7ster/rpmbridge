@@ -11,14 +11,14 @@
 #include <iostream>
 #include <set>
 #include <sstream>
-#include <sys/utsname.h>
 
 namespace fs = std::filesystem;
 
-void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key) {
+void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, const Variables& vars) {
     auto text = readfile(file);
-    check(key == sha(text), "Configuration changed, retry");
+    check(key == source_key(text, vars), "Configuration changed, retry");
     auto cfg = toml::parse(text);
+    expand_variables(cfg, vars);
     validate(cfg);
     Cache cache(root, key);
     if (!cache.begin(mode)) {
@@ -26,13 +26,19 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key) {
     }
     auto read = [&](const std::string& url) { return cache.document(url); };
     std::vector<Asset> assets;
-    utsname machine{};
     if (mode == PrepareMode::suggest) {
-        check(uname(&machine) == 0, "Cannot determine architecture");
-        assets.push_back(suggest(cfg, read, machine.machine));
+        check(!vars.basearch.empty(), "Missing DNF basearch");
+        assets.push_back(suggest(cfg, read, vars.basearch));
         validate(cfg);
         std::ostringstream output;
-        output << cfg << '\n';
+        auto original = toml::parse(text);
+        auto& source = *original["source"].as_table();
+        for (auto field : {"asset", "tag"}) {
+            if (!source.contains(field)) {
+                source.insert(field, cfg["source"][field].value_or(std::string{}));
+            }
+        }
+        output << original << '\n';
         writefile(file, output.str());
     } else {
         assets = discover(cfg, read);
@@ -61,8 +67,8 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key) {
         if (inspect) {
             std::cerr << name.get() << "  " << asset.url << '\n';
             if (mode == PrepareMode::suggest) {
-                check(std::string_view(p->arch) == machine.machine || std::string_view(p->arch) == "noarch",
-                      "Selected RPM does not match the host architecture");
+                check(std::string_view(p->arch) == vars.basearch || std::string_view(p->arch) == "noarch",
+                      "Selected RPM does not match the DNF target architecture");
                 std::string id = p->name;
                 for (auto& c : id) {
                     if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-') {

@@ -14,6 +14,18 @@ asset = "*.x86_64.rpm"
 
 Omitting `version` selects v1. Unknown fields and versions are rejected. Check a file without network access with `/usr/libexec/rpmbridge/prepare --check example.toml`. A successful check does not guarantee that the server returns matching assets.
 
+## DNF variables
+
+Use `${releasever}` and `${basearch}` in `source.asset`, `tag`, `url`, `template`, `repository`, `host` or `checksum.checksum_url`. For example, on Fedora 45 x86_64 the following pattern matches `app-1.0.fc45.x86_64.rpm`.
+
+```toml
+asset = "app-*.fc${releasever}.${basearch}.rpm"
+```
+
+For a single build shared across Fedora versions, use `asset = "app-*.${basearch}.rpm"`. Quote the pattern in the shell with single quotes, e.g. `--asset 'app-*.${basearch}.rpm'`. The add command saves the template. DNF supplies values on each run, including overrides such as `--releasever=44`. Templated sources use separate caches per release and architecture.
+
+Only these two names are accepted. Environment variables are never read from the template. To check a template outside DNF, run `/usr/libexec/rpmbridge/prepare --check example.toml --target 45 x86_64`.
+
 ## Discovery
 
 | source.provider | Required fields | Optional fields |
