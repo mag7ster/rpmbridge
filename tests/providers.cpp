@@ -162,3 +162,53 @@ TEST_F(ReleaseChecksums, ExplicitFileOverridesDiscovery) {
     replies[base + "app.rpm.sha256"] = string(64, 'b') + "\n";
     expectPackage(cfg, string(64, 'b'));
 }
+
+TEST_F(Discovery, ReportsSkippedReleaseWithoutChangingSelection) {
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/diagnostics.json");
+    auto source = from_url("https://github.com/a/b", "");
+    source.insert("tag", "v*");
+    source.insert("asset", "app.rpm");
+    Diagnostics report;
+    auto assets = discover(toml::table{{"source", source}}, read, &report);
+    ASSERT_EQ(assets.size(), 1u);
+    EXPECT_EQ(assets.front().tag, "v1");
+    EXPECT_EQ(report.project, "https://api.github.com/repos/a/b");
+    EXPECT_EQ(report.tag, "v2");
+    EXPECT_EQ(report.candidates, vector<string>{"renamed.rpm"});
+    source.erase("asset");
+    Diagnostics broad;
+    assets = discover(toml::table{{"source", source}}, read, &broad);
+    EXPECT_EQ(assets.at(0).tag, "v2");
+    EXPECT_TRUE(broad.tag.empty());
+}
+
+TEST_F(Discovery, IncludesPrereleasesOnlyOnRequestAndAlwaysSkipsDrafts) {
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/diagnostics.json");
+    auto source = from_url("https://github.com/a/b", "");
+    source.insert("tag", "v*");
+    for (bool enabled : {false, true}) {
+        source.insert_or_assign("include_prereleases", enabled);
+        toml::table cfg{{"source", source}};
+        validate(cfg);
+        Diagnostics report;
+        auto assets = discover(cfg, read, &report);
+        EXPECT_EQ(assets.at(0).tag, enabled ? "v4" : "v2");
+        EXPECT_TRUE(report.tag.empty());
+        cfg["source"].as_table()->insert("asset", "app.rpm");
+        Diagnostics skipped;
+        EXPECT_EQ(discover(cfg, read, &skipped).at(0).tag, "v1");
+        EXPECT_EQ(skipped.tag, enabled ? "v4" : "v2");
+    }
+    source.insert_or_assign("include_prereleases", "true");
+    EXPECT_THROW(validate(toml::table{{"source", source}}), runtime_error);
+    source.insert_or_assign("include_prereleases", true);
+    source.insert_or_assign("provider", "gitlab");
+    EXPECT_THROW(validate(toml::table{{"source", source}}), runtime_error);
+}
+
+TEST_F(Discovery, RequiresBooleanArchiveFlag) {
+    EXPECT_TRUE(archived(R"({"archived":true})"));
+    EXPECT_FALSE(archived(R"({"archived":false})"));
+    EXPECT_THROW(archived(R"({"archived":"false"})"), runtime_error);
+    EXPECT_THROW(archived("{}"), runtime_error);
+}

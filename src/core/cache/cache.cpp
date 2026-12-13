@@ -70,7 +70,7 @@ void Cache::publish(const fs::path& dest) const {
     prune();
 }
 
-std::string Cache::document(const std::string& url) const {
+std::string Cache::document(const std::string& url, std::chrono::seconds lifetime) const {
     const auto name = sha(url) + ".http";
     const auto path = root / name;
     HttpDocument old;
@@ -79,10 +79,13 @@ std::string Cache::document(const std::string& url) const {
         auto pos = saved.find('\n');
         if (pos != std::string::npos) {
             old = {saved.substr(0, pos), saved.substr(pos + 1)};
+            if (lifetime > 0s && fs::file_time_type::clock::now() - fs::last_write_time(path) < lifetime) {
+                return old.body;
+            }
         }
     }
     auto response = revalidate(url, std::move(old));
-    if (!response.etag.empty()) {
+    if (lifetime > 0s || !response.etag.empty()) {
         writefile(workdir() / name, response.etag + "\n" + response.body);
     }
     return std::move(response.body);
@@ -102,7 +105,10 @@ void Cache::prune() const {
             if (!timestamp) {
                 continue;
             }
-            if (path.extension() == ".current") {
+            if (path.extension() == ".status" && *timestamp < cutoff &&
+                !fs::exists(root / (path.stem().string() + ".current"))) {
+                fs::remove(path, ec);
+            } else if (path.extension() == ".current") {
                 if (path != current && *timestamp < cutoff) {
                     fs::remove(path, ec);
                 } else {

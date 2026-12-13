@@ -55,6 +55,8 @@ try {
                     reply.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
             return;
         }
+        if (req.url === '/api/v1/repos/a/b')
+            return res.end(JSON.stringify({archived : scenario === 'renamed'}));
         if (req.url.startsWith('/api/v1/repos/a/b/releases?')) {
             const assets =
                 [ 'app', 'extra' ].map(name => ({
@@ -70,7 +72,19 @@ try {
             if (scenario === 'ambiguous')
                 assets.push(
                     {name : 'app-1.0.x86_64.rpm.sha256sum', browser_download_url : url + '/unavailable'});
-            return res.end(JSON.stringify([ {tag_name : 'desktop-v1.0', assets} ]));
+            const releases = [ {tag_name : 'desktop-v1.0', assets} ];
+            if (['renamed', 'tag', 'multiple', 'gone'].includes(scenario)) {
+                for (const item of assets)
+                    item.digest = 'sha256:' + sha(rpm);
+                const next = [ {...assets[0], name : 'new-2.0.x86_64.rpm'} ];
+                if (scenario === 'multiple')
+                    next.push(assets[1]);
+                if (scenario === 'gone')
+                    releases.pop();
+                releases.unshift(scenario === 'tag' ? {tag_name : 'new-v2.0', assets}
+                                                     : {tag_name : 'desktop-v2.0', assets : next});
+            }
+            return res.end(JSON.stringify(releases));
         }
         if (req.url === '/manifest') {
             manifestRequests++;
@@ -178,6 +192,32 @@ try {
         await assert.rejects(command(...add), /already exists/);
         await command('validate', id);
         await command('check', id);
+        const saved = '# keep me\n' + readFileSync(path, 'utf8');
+        writeFileSync(path, saved);
+        scenario = 'renamed';
+        const refreshed = await promisify(execFile)('dnf', [ '--refresh', '--repo=rpmbridge-' + id, 'repoquery' ]);
+        assert.match(refreshed.stderr, /Archived, Asset mismatch: desktop-v2.0/);
+        assert(refreshed.stdout.includes(packageName));
+        const diagnosis = await command('check', id);
+        assert.match(diagnosis.stderr, /Archived, Asset mismatch: desktop-v2.0/);
+        assert.match(diagnosis.stderr, /Last match: desktop-v1.0/);
+        assert.match((await command('list')).stdout, /Archived, Asset mismatch/);
+        const repair = await command('repair', id, '--dry-run');
+        assert(repair.stdout.includes(add.at(-1).slice(8).replace('app-', 'new-')));
+        await promisify(execFile)('dnf', [ '--assumeno', 'rpmbridge', 'repair', id ]);
+        assert.equal(readFileSync(path, 'utf8'), saved);
+        scenario = 'multiple';
+        await command('repair', id);
+        assert.equal(readFileSync(path, 'utf8'), saved);
+        scenario = 'tag';
+        assert((await command('repair', id, '--dry-run')).stdout.includes('new-v*'));
+        scenario = 'gone';
+        await assert.rejects(command('check', id), /No matching RPMs/);
+        await command('repair', id);
+        assert.equal(readFileSync(path, 'utf8'), saved.replace('app-*.', 'new-*.'));
+        await command('check', id);
+        writeFileSync(path, saved);
+        scenario = 'valid';
         await command('disable', id);
         assert((await command('list')).stdout.includes(id + '\tdisabled'));
         await command('enable', id);

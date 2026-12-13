@@ -18,7 +18,7 @@ include(CTest)
 include(cmake/dependencies.cmake)
 set(LEXBOR_BUILD_SHARED OFF CACHE BOOL "")
 add_subdirectory("${lexbor_DIR}" lexbor EXCLUDE_FROM_ALL)
-target_sources(rpmbridge-core PRIVATE src/core/config/config.cpp src/core/profiles/profile.cpp src/core/discovery/suggest.cpp src/core/providers/providers.cpp
+target_sources(rpmbridge-core PRIVATE src/core/config/config.cpp src/core/profiles/profile.cpp src/core/discovery/suggest.cpp src/core/discovery/diagnostics.cpp src/core/providers/providers.cpp
     src/core/providers/checksum.cpp src/core/providers/html.cpp)
 target_include_directories(rpmbridge-core PUBLIC src/core src/core/config src/core/common)
 target_include_directories(rpmbridge-core SYSTEM PRIVATE "${jsoncons_DIR}/include")
@@ -61,7 +61,7 @@ if(WITH_DNF5)
   pkg_check_modules(CLI REQUIRED IMPORTED_TARGET libdnf5-cli)
   add_library(rpmbridge_cmd_plugin MODULE src/dnf/commands/plugin.cpp src/dnf/commands/manage.cpp)
   set_target_properties(rpmbridge_cmd_plugin PROPERTIES PREFIX "")
-  target_link_libraries(rpmbridge_cmd_plugin PRIVATE PkgConfig::CLI PkgConfig::DNF worker-client)
+  target_link_libraries(rpmbridge_cmd_plugin PRIVATE PkgConfig::CLI PkgConfig::DNF OpenSSL::Crypto worker-client)
   # DNF exports the command API from its executable.
   target_link_options(rpmbridge_cmd_plugin PRIVATE -Wl,-z,undefs)
   install(TARGETS rpmbridge_cmd_plugin DESTINATION ${CMAKE_INSTALL_LIBDIR}/dnf5/plugins)

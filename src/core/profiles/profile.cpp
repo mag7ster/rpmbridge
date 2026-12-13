@@ -19,29 +19,34 @@ toml::table profile(std::string id) {
     check(std::filesystem::is_regular_file(file),
           "Unknown release profile " + id + " (see /etc/rpmbridge/profiles.d)");
     auto p = toml::parse_file(file.string());
-    static const std::set<std::string> keys = {"host", "path",  "tag",        "assets", "name",
-                                               "link", "draft", "prerelease", "size",   "digest"};
+    static const std::set<std::string> keys = {"host",  "path",       "tag",  "assets", "name",   "link",
+                                               "draft", "prerelease", "size", "digest", "project"};
     for (auto& [key, node] : p) {
         auto value = node.value_or(std::string{});
         check(keys.contains(std::string(key.str())) && !value.empty() &&
                   value.find('\0') == std::string::npos,
               "Invalid profile field " + std::string(key.str()));
-        if (key != "host" && key != "path") {
+        if (key != "host" && key != "path" && key != "project") {
             validate_expression(value);
         }
     }
     for (auto key : {"host", "path", "tag", "assets", "name", "link"}) {
         check(p.contains(key), std::string("Missing profile field ") + key);
     }
-    auto path = p["path"].value_or(std::string{});
-    check(path.starts_with("/") && !path.starts_with("//") &&
-              (path.find("{repository}") != std::string::npos ||
-               path.find("{repository_encoded}") != std::string::npos),
-          "Expected profile.path starting with / and containing {repository} or {repository_encoded}");
-    for (auto token : {"{repository}", "{repository_encoded}", "{page}"}) {
-        path = expand(path, token, "1");
+    for (auto field : {"path", "project"}) {
+        if (!p.contains(field)) {
+            continue;
+        }
+        auto path = p[field].value_or(std::string{});
+        check(path.starts_with("/") && !path.starts_with("//") &&
+                  (path.find("{repository}") != std::string::npos ||
+                   path.find("{repository_encoded}") != std::string::npos),
+              "Expected profile.path starting with / and containing {repository} or {repository_encoded}");
+        for (auto token : {"{repository}", "{repository_encoded}", "{page}"}) {
+            path = expand(path, token, "1");
+        }
+        check(path.find_first_of("{} \t\r\n") == std::string::npos, "Invalid profile.path placeholder");
     }
-    check(path.find_first_of("{} \t\r\n") == std::string::npos, "Invalid profile.path placeholder");
     auto host = p["host"].value_or(std::string{});
     check(std::regex_match(host, std::regex("https://[a-zA-Z0-9.-]+(:[0-9]+)?")), "Invalid profile.host");
     resolve(host, host);

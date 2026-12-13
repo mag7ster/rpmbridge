@@ -49,8 +49,9 @@ int main(int argc, char** argv) {
             auto file = root / "source.toml";
             writefile(file, text.str());
             prepare(file, root / "cache", PrepareMode::suggest, source_key(text.str(), vars), vars);
-        } else if (mode == "--inspect" && argc == 4) {
-            prepare(argv[2], argv[3], PrepareMode::inspect, source_key(readfile(argv[2]), vars), vars);
+        } else if (mode == "--inspect" && argc == 5) {
+            prepare(argv[2], argv[3], PrepareMode::inspect, source_key(readfile(argv[2]), vars), vars,
+                    argv[4]);
         } else if (argc == 5) {
             const std::string_view action = argv[3];
             if (action != "normal" && action != "refresh" && action != "offline") {

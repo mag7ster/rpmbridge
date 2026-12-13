@@ -32,24 +32,25 @@ Asset suggest(toml::table& cfg, const Document& read, const std::string& arch) {
         throw std::runtime_error("Multiple RPMs. Select one with --asset:" + names);
     }
     auto item = candidates.front();
-    auto glob = [](std::string name, bool tag) {
-        check(name.find_first_of("*?[\\\r\n") == std::string::npos,
-              "Unusual filename or tag. Specify globs manually");
-        std::smatch m;
-        if (std::regex_search(name, m, std::regex("[0-9]+([.][0-9]+)+(-[0-9]+)?"))) {
-            name.replace(m.position(), tag ? std::string::npos : m.length(), "*");
-        } else if (tag && std::regex_search(name, m, std::regex("[0-9]+$"))) {
-            name.replace(m.position(), std::string::npos, "*");
-        }
-        return name;
-    };
     if (!source.contains("asset")) {
-        source.insert("asset", glob(item.name, false));
+        source.insert("asset", release_glob(item.name, false));
     }
     if (!source.contains("tag")) {
-        source.insert("tag", glob(item.tag, true));
+        source.insert("tag", release_glob(item.tag, true));
     }
     checksum(item, cfg, read);
     check(!item.digest.empty(), "No release SHA-256. Supply --checksum-url or configure [checksum] manually");
     return item;
+}
+
+std::string release_glob(std::string name, bool tag) {
+    check(name.find_first_of("*?[\\\r\n") == std::string::npos,
+          "Unusual filename or tag. Specify globs manually");
+    std::smatch m;
+    if (std::regex_search(name, m, std::regex("[0-9]+([.][0-9]+)+(-[0-9]+)?"))) {
+        name.replace(m.position(), tag ? std::string::npos : m.length(), "*");
+    } else if (tag && std::regex_search(name, m, std::regex("[0-9]+$"))) {
+        name.replace(m.position(), std::string::npos, "*");
+    }
+    return name;
 }

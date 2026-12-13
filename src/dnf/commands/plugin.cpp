@@ -10,7 +10,8 @@ static const std::map<std::string, std::string> descriptions = {
     {"add", "Inspect a release and save a new source"},
     {"list", "Show enabled and disabled sources"},
     {"info", "Print a source file"},
-    {"check", "Fetch and inspect RPM metadata without updating the cache"},
+    {"check", "Inspect RPM metadata and diagnose source changes"},
+    {"repair", "Review and apply a release filter change"},
     {"validate", "Validate configuration offline"},
     {"enable", "Validate and enable a source"},
     {"disable", "Disable a source without deleting its configuration"},
@@ -34,11 +35,14 @@ void Management::set_argument_parser() {
         target = std::make_unique<libdnf5::cli::session::StringArgumentList>(
             *this, action == "add" ? "URL" : "ID", "Source", 1);
     }
-    if (action != "add") {
+    if (action != "add" && action != "repair") {
         return;
     }
     dry = std::make_unique<libdnf5::cli::session::BoolOption>(*this, "dry-run", 0, "Preview without saving",
                                                               false);
+    if (action == "repair") {
+        return;
+    }
     allow_unsigned = std::make_unique<libdnf5::cli::session::BoolOption>(
         *this, "allow-unsigned", 0, "Disable RPM signature checks for this source and future updates", false);
     auto option = [&](const char* name, libdnf5::OptionString& opt, const char* desc) {

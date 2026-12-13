@@ -23,7 +23,12 @@ void validate(const toml::table& cfg) {
     const Keys release_keys = {"host", "repository", "asset", "tag"};
     const auto& fields = release ? release_keys : sources.at(src);
     if (release) {
-        profile(src);
+        auto release_profile = profile(src);
+        if (cfg["source"]["include_prereleases"]) {
+            check(
+                release_profile.contains("prerelease"),
+                "This profile has no prerelease field. Remove source.include_prereleases and use source.tag");
+        }
     }
     check(sums.contains(sum), "Set checksum.provider to api, config, file or header");
     for (auto& [key, node] : cfg) {
@@ -39,6 +44,9 @@ void validate(const toml::table& cfg) {
             bool ok = false;
             if (table == "metadata" || table == "trust") {
                 ok = value.is_boolean() && k == (table == "trust" ? "allow_unsigned" : "allow_full_download");
+            } else if (release && table == "source" && k == "include_prereleases") {
+                check(value.is_boolean(), "Set source.include_prereleases to true or false");
+                continue;
             } else if (table == "checksum" && k == "length") {
                 ok = value.is_integer() && value.value_or(int64_t{0}) > 0;
             } else {

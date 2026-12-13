@@ -53,8 +53,8 @@ void validate(const Variables& vars, const std::filesystem::path& source) {
 }
 
 void inspect(const Variables& vars, const std::filesystem::path& source,
-             const std::filesystem::path& directory) {
-    invoke(vars, false, "--inspect"s, source.string(), directory.string());
+             const std::filesystem::path& directory, const std::filesystem::path& proposal) {
+    invoke(vars, false, "--inspect"s, source.string(), directory.string(), proposal.string());
 }
 
 bool prepare(const Variables& vars, const std::filesystem::path& source, const std::filesystem::path& cache,

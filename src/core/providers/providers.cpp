@@ -27,13 +27,26 @@ void validate_expression(const std::string& path) {
     jsoncons::jsonpath::make_expression<json>(path);
 }
 
-std::vector<Asset> releases(const toml::table& cfg, const std::string& provider, const Document& read) {
+bool archived(const std::string& body) {
+    auto project = json::parse(body);
+    check(project.contains("archived") && project.at("archived").is_bool(), "Missing archived flag");
+    return project.at("archived").as<bool>();
+}
+
+std::vector<Asset> releases(const toml::table& cfg, const std::string& provider, const Document& read,
+                            Diagnostics* report) {
     auto src = cfg["source"];
     auto p = profile(provider);
     auto repo = src["repository"].value_or(std::string{});
     auto url = src["host"].value_or(p["host"].value_or(std::string{})) + p["path"].value_or(std::string{});
     url = expand(expand(url, "{repository}", repo), "{repository_encoded}", encode(repo));
+    if (report && p.contains("project")) {
+        auto path = expand(expand(p["project"].value_or(std::string{}), "{repository}", repo),
+                           "{repository_encoded}", encode(repo));
+        report->project = src["host"].value_or(p["host"].value_or(std::string{})) + path;
+    }
     auto tag = src["tag"].value_or(std::string("*"));
+    const bool include_prereleases = src["include_prereleases"].value_or(false);
     auto asset = src["asset"].value_or(std::string("*.rpm"));
     auto field = [&](const json& row, const std::string& key) {
         if (p.contains(key)) {
@@ -67,17 +80,33 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             break;
         }
         for (auto& release : rows.array_range()) {
-            auto version = field(release, "tag").as<std::string>();
             auto draft = field(release, "draft"), pre = field(release, "prerelease");
-            if ((!draft.is_null() && draft.as<bool>()) || (!pre.is_null() && pre.as<bool>()) ||
-                fnmatch(tag.c_str(), version.c_str(), 0)) {
+            if ((!draft.is_null() && draft.as<bool>()) ||
+                (!include_prereleases && !pre.is_null() && pre.as<bool>())) {
+                continue;
+            }
+            auto version = field(release, "tag").as<std::string>();
+            bool other_tag = fnmatch(tag.c_str(), version.c_str(), 0);
+            if (other_tag && (!report || !report->tag.empty() || asset == "*.rpm" || asset == "*")) {
                 continue;
             }
             auto entries = jsoncons::jsonpath::json_query(release, p["assets"].value_or(std::string{}));
             std::vector<Asset> result;
             for (auto& entry : entries.array_range()) {
                 auto name = field(entry, "name").as<std::string>();
-                if (fnmatch(asset.c_str(), name.c_str(), 0)) {
+                bool other_asset = fnmatch(asset.c_str(), name.c_str(), 0);
+                if (report && name.ends_with(".rpm") && (other_tag ? !other_asset : other_asset) &&
+                    (report->tag.empty() || report->tag == version)) {
+                    if (report->tag != version) {
+                        report->candidates.clear();
+                        report->tag = version;
+                        report->tag_changed = other_tag;
+                    }
+                    if (report->candidates.size() < 6) {
+                        report->candidates.push_back(name);
+                    }
+                }
+                if (other_tag || other_asset) {
                     continue;
                 }
                 auto digest = field(entry, "digest"), size = field(entry, "size");
@@ -87,6 +116,10 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             }
             if (result.empty()) {
                 continue;
+            }
+            if (report && report->tag == version) {
+                report->tag.clear();
+                report->candidates.clear();
             }
             check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
             if (!cfg["checksum"]["provider"] &&
@@ -129,7 +162,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
     return {};
 }
 
-std::vector<Asset> discover(const toml::table& cfg, const Document& read) {
+std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagnostics* report) {
     auto src = cfg["source"];
     auto provider = src["provider"].value_or(std::string{});
     auto url = src["url"].value_or(std::string{});
@@ -138,7 +171,7 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read) {
     if (provider == "direct") {
         result.push_back({url, "", 0});
     } else if (provider != "json" && provider != "html" && provider != "regex") {
-        result = releases(cfg, provider, read);
+        result = releases(cfg, provider, read, report);
     } else {
         auto body = read(url);
         auto link = [&](const std::string& value) { return resolve(url, expand(pattern, "{url}", value)); };

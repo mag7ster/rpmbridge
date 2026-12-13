@@ -3,6 +3,7 @@
 #include "prepare.h"
 #include "temporary_directory.h"
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -27,7 +28,7 @@ public:
     Cache(const std::filesystem::path& root, const std::string& key);
     Cache(const Cache&) = delete;
     bool begin(PrepareMode mode);
-    std::string document(const std::string& url) const;
+    std::string document(const std::string& url, std::chrono::seconds lifetime = {}) const;
     void publish(const std::filesystem::path& dest) const;
 };
 

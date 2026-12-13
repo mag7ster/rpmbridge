@@ -30,15 +30,19 @@ Only these two names are accepted. Environment variables are never read from the
 
 | source.provider | Required fields | Optional fields |
 | --- | --- | --- |
-| github, codeberg | repository | host, tag, asset |
+| github, codeberg | repository | host, tag, asset, include_prereleases |
 | gitlab | repository | host, tag, asset |
-| forgejo, gitea | host, repository | tag, asset |
+| forgejo, gitea | host, repository | tag, asset, include_prereleases |
 | direct | url | |
 | json | url, items, link | digest, size_path, template |
 | html | url, selector | attribute, asset, template |
 | regex | url, regex | asset, template |
 
-Release providers select the first matching release in API order, searching at most ten pages. They skip releases marked as drafts or prereleases. The default globs are `*` for tags and `*.rpm` for assets. Use `owner/project` for repository names. GitLab also accepts subgroups and defaults to `https://gitlab.com`. Set host to the HTTPS instance URL without a trailing slash.
+Release providers select the first matching release in API order, searching at most ten pages. The default globs are `*` for tags and `*.rpm` for assets. Use `owner/project` for repository names. GitLab also accepts subgroups and defaults to `https://gitlab.com`. Set host to the HTTPS instance URL without a trailing slash.
+
+Set `include_prereleases = true` under `[source]` to consider both stable releases and prereleases. Tag and asset filters still apply. By default, discovery and diagnostics skip releases marked as prereleases. Drafts are always skipped.
+
+This option requires a profile with a `prerelease` field. The built-in GitLab profile has no such field. Use `tag` to select a release channel when the project distinguishes channels by tag. rpmbridge does not infer prerelease status from version strings.
 
 JSON sources use jsoncons JSONPath. `items` selects records. Each of the remaining paths must match one value per record. Size is in bytes. Digests are SHA-256 hex strings, optionally prefixed with `sha256:`.
 
@@ -131,12 +135,23 @@ The exception applies to release profiles and to direct URLs with an independent
 | `list` | Show source IDs and status |
 | `info ID` | Display the path and TOML |
 | `validate ID` | Check the TOML and profile offline |
-| `check ID` | Build metadata in temporary storage and inspect signature presence |
+| `check ID` | Refresh diagnostics and inspect RPM headers and signature presence |
+| `repair ID [--dry-run]` | Preview a filter change and ask before saving |
 | `disable ID` | Rename the file to `ID.toml.disabled` |
 | `enable ID` | Validate and restore the file |
 | `remove ID` | Confirm deletion of the file, leaving installed packages in place |
 
 Use sudo for changes. Signature presence does not establish trust. DNF verifies packages during a transaction.
+
+## Source diagnostics
+
+`list` reads cached status offline. Root and regular users have separate caches. Run `sudo dnf rpmbridge list` to see the status from system upgrades. An unchecked source has no recorded status for the current configuration and DNF target.
+
+Release discovery follows API order. A warning identifies an earlier entry in the feed with RPMs outside the asset filter or a matching filename under a different tag. This can indicate a rename, another product or an intentional version pin. The configured filters still determine which packages DNF sees. Archive warnings do not disable repositories or change their URLs.
+
+Run `dnf rpmbridge check ID` to inspect candidates. Use `dnf rpmbridge repair ID --dry-run` to preview a change. Repair considers one release and inspects at most five candidates using header ranges and external SHA-256. It offers an edit only for a single candidate with a compatible architecture and an unambiguous new filter. Review the package name and origin carefully, particularly for unsigned sources. A renamed package may require a separate installation. Multiple candidates, pinned checksums or simultaneous changes to both tag and filename may require manual editing.
+
+Run `sudo dnf rpmbridge repair ID` to confirm the displayed change. As with other DNF commands, `-y` accepts the prompt. Repair edits one filter atomically, preserves comments and leaves trust settings unchanged. It never installs packages.
 
 ## Unavailable sources
 
@@ -145,6 +160,8 @@ During metadata preparation, rpmbridge skips an unavailable source for the curre
 Invalid configurations, failed certificate checks and corrupt metadata still raise errors. A failed refresh does not replace the previous cache. Use `dnf -C` to request cached metadata. DNF handles failures during the actual package download.
 
 ## Release profiles
+
+The optional `project` field specifies the repository API path returning a boolean `archived` field. Normal refreshes reuse this response for up to 24 hours. An explicit check requests fresh status.
 
 The installed profiles in `/usr/share/rpmbridge/profiles/` describe APIs returning a JSON array of releases. Copy a profile to `/etc/rpmbridge/profiles.d/custom.toml` and select it with `--provider custom` or `source.provider = "custom"`. A local profile takes precedence over an installed file of the same name. Refresh metadata after changing profiles.
 

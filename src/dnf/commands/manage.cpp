@@ -1,6 +1,7 @@
 #include "manage.h"
 
 #include "../run.h"
+#include "hash.h"
 #include "lock.h"
 #include "temporary_directory.h"
 
@@ -26,6 +27,19 @@ void Management::run() {
     if (action == "rpmbridge") {
         throw std::runtime_error("Select a subcommand with dnf rpmbridge --help");
     }
+    const auto vars = worker::variables(*get_context().get_base().get_vars());
+    auto cache = [&](const std::string& id) {
+        return (geteuid() == 0 ? fs::path("/var/cache/rpmbridge")
+                               : fs::absolute(config.get_cachedir_option().get_value()) / "rpmbridge") /
+               ("rpmbridge-" + id);
+    };
+    auto contents = [](const fs::path& path) {
+        std::ifstream input(path);
+        if (!input) {
+            throw std::runtime_error("Cannot read " + path.string());
+        }
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
     if (action == "list") {
         for (auto& entry : fs::directory_iterator(dir)) {
             auto file = entry.path().filename();
@@ -34,12 +48,19 @@ void Management::run() {
                 file = file.stem();
             }
             if (file.extension() == ".toml") {
-                std::cout << file.stem().string() << "\t" << (off ? "disabled" : "enabled") << '\n';
+                auto id = file.stem().string();
+                std::string state;
+                if (!entry.is_symlink() && entry.is_regular_file()) {
+                    auto key = source_key(contents(entry.path()), vars);
+                    std::ifstream input(cache(id) / (key + ".status"));
+                    std::getline(input, state);
+                }
+                std::cout << id << "\t" << (off ? "disabled" : "enabled") << '\t'
+                          << (state.empty() ? "Unchecked" : state) << '\n';
             }
         }
         return;
     }
-    const auto vars = worker::variables(*get_context().get_base().get_vars());
     auto id = target->get_value().at(0);
     std::string package_name;
     std::optional<TemporaryDirectory> tmp;
@@ -105,8 +126,32 @@ void Management::run() {
     } else if (action == "validate") {
         worker::validate(vars, file);
     } else if (action == "check") {
+        worker::inspect(vars, file, cache(id));
+    } else if (action == "repair") {
         TemporaryDirectory scratch("/tmp/rpmbridge-XXXXXX");
-        worker::inspect(vars, file, scratch.path());
+        auto proposal = scratch.path() / "proposal.toml";
+        auto original = contents(file);
+        worker::inspect(vars, file, cache(id), proposal);
+        if (!fs::exists(proposal)) {
+            std::cout << "No unambiguous filter change available.\n";
+            return;
+        }
+        if (dry->get_value()) {
+            return;
+        }
+        std::cout << "Apply changes to " << file << "? " << std::flush;
+        if (!libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
+            return;
+        }
+        lock.emplace(dir, FileLock::Mode::exclusive);
+        if (fs::is_symlink(file) || contents(file) != original) {
+            throw std::runtime_error("Source changed, retry repair");
+        }
+        TemporaryDirectory staging(dir / ".repair-XXXXXX");
+        auto next = staging.path() / "source.toml";
+        fs::copy_file(proposal, next);
+        fs::permissions(next, fs::status(file).permissions());
+        fs::rename(next, file);
     } else if (action == "remove") {
         std::cout << "Remove " << file << "? " << std::flush;
         if (libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {

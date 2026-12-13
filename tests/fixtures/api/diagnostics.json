@@ -1,0 +1,7 @@
+[
+  {"tag_name":"v5","draft":true,"assets":[{"name":"draft.rpm"}]},
+  {"tag_name":"v4","prerelease":true,"assets":[{"name":"beta.rpm","browser_download_url":"https://example.org/beta.rpm"}]},
+  {"tag_name":"mobile-v3","assets":[{"name":"mobile.rpm"}]},
+  {"tag_name":"v2","assets":[{"name":"renamed.rpm","browser_download_url":"https://example.org/new.rpm"}]},
+  {"tag_name":"v1","assets":[{"name":"app.rpm","browser_download_url":"https://example.org/app.rpm"}]}
+]

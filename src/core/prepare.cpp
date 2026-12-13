@@ -2,19 +2,24 @@
 
 #include "cache/cache.h"
 #include "config.h"
+#include "discovery/diagnostics.h"
 #include "discovery/suggest.h"
 #include "hash.h"
+#include "net/http.h"
 #include "providers/providers.h"
 #include "rpm/rpm.h"
 
 #include <format>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
 
-void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, const Variables& vars) {
+void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, const Variables& vars,
+             const fs::path& proposal) {
     auto text = readfile(file);
     check(key == source_key(text, vars), "Configuration changed, retry");
     auto cfg = toml::parse(text);
@@ -24,7 +29,45 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     if (!cache.begin(mode)) {
         return;
     }
-    auto read = [&](const std::string& url) { return cache.document(url); };
+    const bool checking = mode == PrepareMode::inspect;
+    std::map<std::string, std::string> pages;
+    auto read = [&](const std::string& url) {
+        if (!checking) {
+            return cache.document(url);
+        }
+        auto it = pages.find(url);
+        if (it != pages.end()) {
+            return it->second;
+        }
+        auto body = cache.document(url);
+        if (pages.size() < 10) {
+            pages.emplace(url, body);
+        }
+        return body;
+    };
+    Diagnostics report;
+    auto status = root / (key + ".status");
+    std::string old, tag, previous;
+    std::ifstream history(status);
+    std::getline(history, old);
+    std::getline(history, tag);
+    std::getline(history, previous);
+    auto record = [&](const std::string& state) {
+        writefile(cache.workdir() / "status", state + "\n" + tag + "\n" + previous + "\n");
+        fs::rename(cache.workdir() / "status", status);
+        if (state != "OK" && (checking || old != state || mode == PrepareMode::refresh)) {
+            auto id = file.extension() == ".disabled" ? file.stem().stem() : file.stem();
+            std::cerr << file.filename().string() << ": " << state;
+            if (!tag.empty() || !previous.empty()) {
+                std::cerr << ". Last match: " << tag << " " << previous;
+            }
+            if (!checking || (!report.tag.empty() && proposal.empty())) {
+                std::cerr << ". Run dnf rpmbridge " << (checking ? "repair " : "check ") << id.string()
+                          << (checking ? " --dry-run" : "");
+            }
+            std::cerr << '\n';
+        }
+    };
     std::vector<Asset> assets;
     if (mode == PrepareMode::suggest) {
         check(!vars.basearch.empty(), "Missing DNF basearch");
@@ -41,9 +84,38 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
         output << original << '\n';
         writefile(file, output.str());
     } else {
-        assets = discover(cfg, read);
+        try {
+            assets = discover(cfg, read, &report);
+        } catch (const SourceUnavailable&) {
+            record("Unavailable");
+            throw;
+        }
     }
-    check(!assets.empty() && assets.size() <= 100, "Expected 1-100 RPMs, check source.asset and source.tag");
+    std::string state;
+    if (!report.project.empty()) {
+        try {
+            if (archived(cache.document(report.project, mode == PrepareMode::normal
+                                                            ? std::chrono::hours(24)
+                                                            : std::chrono::hours(0)))) {
+                state = "Archived";
+            }
+        } catch (const std::exception& e) {
+            if (checking) {
+                std::cerr << "Archive status unknown: " << e.what() << '\n';
+            }
+            if (old.starts_with("Archived")) {
+                state = "Archived (last known)";
+            }
+        }
+    }
+    if (!report.tag.empty()) {
+        if (!state.empty()) {
+            state += ", ";
+        }
+        state += std::string(report.tag_changed ? "Tag mismatch: " : "Asset mismatch: ") + report.tag +
+                 " / " + report.candidates.front();
+    }
+    check(assets.size() <= 100, "Expected at most 100 RPMs");
     cr_package_parser_init();
     cr_xml_dump_init();
     std::vector<Package> packages;
@@ -56,11 +128,31 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
             << "Warning: RPM signature checks disabled for all packages and future updates from this source. "
                "A compromised source can replace both an RPM and its SHA-256.\n";
     }
+    if (assets.empty()) {
+        if (checking) {
+            review_candidates(report, cfg, read, cache, vars, previous, text, proposal);
+        }
+        if (state.empty()) {
+            state = "No matching RPMs";
+        }
+        record(state);
+        if (!proposal.empty() && fs::exists(proposal)) {
+            return;
+        }
+        throw SourceUnavailable("No matching RPMs. Check source.asset and source.tag");
+    }
     for (auto& asset : assets) {
         if (allow_unsigned) {
             check(!asset.digest.empty(), "trust.allow_unsigned requires an external SHA-256 for each RPM");
         }
-        auto p = package(asset, cache, cfg["metadata"]["allow_full_download"].value_or(false), inspect);
+        auto p = [&] {
+            try {
+                return package(asset, cache, cfg["metadata"]["allow_full_download"].value_or(false), inspect);
+            } catch (const SourceUnavailable&) {
+                record("Unavailable");
+                throw;
+            }
+        }();
         std::unique_ptr<char, decltype(&g_free)> name{cr_package_nevra(p.get()), g_free};
         check(name != nullptr, "Missing RPM NEVRA");
         check(names.insert(name.get()).second, "Duplicate NEVRA, narrow source.asset");
@@ -82,6 +174,21 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
 
         identity += std::format("{} {} {}\n", p->pkgId, p->size_package, asset.url);
         packages.push_back(std::move(p));
+    }
+    if (mode != PrepareMode::suggest) {
+        tag = assets.front().tag;
+        if (packages.size() == 1 && !previous.empty() && previous != packages.front()->name) {
+            if (!state.empty()) {
+                state += ", ";
+            }
+            state += "Package name changed from " + previous + " to " + packages.front()->name;
+        }
+        previous = packages.size() == 1 ? packages.front()->name : "";
+        record(state.empty() ? "OK" : state);
+        if (checking) {
+            review_candidates(report, cfg, read, cache, vars, previous, text, proposal);
+            return;
+        }
     }
     auto dest = root / ("repo-" + sha(identity));
     if (!fs::exists(dest)) {
