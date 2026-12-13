@@ -23,6 +23,9 @@ struct Suggestion {
 };
 
 void suggest(const Variables& vars, const std::filesystem::path& directory, const Suggestion& options);
+void approve(const Variables& vars, const std::filesystem::path& source,
+             const std::filesystem::path& directory);
+std::string copy_rpm(const std::filesystem::path& source, const std::filesystem::path& dest);
 void validate(const Variables& vars, const std::filesystem::path& source);
 void inspect(const Variables& vars, const std::filesystem::path& source,
              const std::filesystem::path& directory, const std::filesystem::path& proposal = {});

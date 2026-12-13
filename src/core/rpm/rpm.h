@@ -13,7 +13,8 @@ namespace rpmbridge::core {
 
 class Cache;
 using Package = std::unique_ptr<cr_Package, decltype(&cr_package_free)>;
-Package package(Asset asset, const Cache& cache, bool full, bool inspect);
+enum class Download { headers, fallback, pending, approve };
+Package package(Asset asset, const Cache& cache, Download policy, bool inspect);
 void repository(const std::filesystem::path& dir, const std::vector<Package>& packages);
 
 } // namespace rpmbridge::core

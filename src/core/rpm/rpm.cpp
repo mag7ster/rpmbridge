@@ -56,7 +56,7 @@ Package load(const fs::path& path, const Asset& a) {
     return p;
 }
 
-void report_signature(const fs::path& path) {
+void report_signature(const fs::path& path, bool approving) {
     auto fd = Fopen(path.c_str(), "r.ufdio");
     check(fd != nullptr, "Cannot open RPM signature header");
     auto sig = Fseek(fd, 96, SEEK_SET) == 0 ? headerRead(fd, HEADER_MAGIC_YES) : nullptr;
@@ -68,6 +68,7 @@ void report_signature(const fs::path& path) {
     }
     headerFree(sig);
     if (!present) {
+        check(!approving, "Manual approval requires a signed RPM");
         std::cerr << "Warning: unsigned RPM. Default DNF signature checks will reject it.\n";
     } else {
         std::cerr << "Signature present. Trust has not been verified.\n";
@@ -76,7 +77,12 @@ void report_signature(const fs::path& path) {
 
 } // namespace
 
-Package package(Asset a, const Cache& cache, bool full, bool inspect) {
+Package package(Asset a, const Cache& cache, Download policy, bool inspect) {
+    const bool full = policy == Download::fallback || policy == Download::approve;
+    check(policy != Download::headers || !a.digest.empty(),
+          "Missing SHA-256 or size, configure [checksum] or trust.missing_checksum = 'manual'");
+    check((policy != Download::approve && policy != Download::pending) || a.digest.empty(),
+          "Expected an RPM without a checksum");
     check(a.url.starts_with("https://") && a.url.find_first_of(" \t\r\n") == std::string::npos &&
               a.url.find('\0') == std::string::npos,
           "Expected HTTPS RPM URL");
@@ -99,7 +105,7 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
     }
     if (!p) {
         std::string prefix;
-        if (a.size && !a.digest.empty()) {
+        if (a.size && (!a.digest.empty() || policy == Download::pending)) {
             try {
                 prefix = header(a);
             } catch (const RangeError&) {
@@ -127,14 +133,22 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
             prefix.resize(p->rpm_header_end);
             check(!std::ifstream(rpm, std::ios::binary).read(prefix.data(), prefix.size()).fail(),
                   "Truncated RPM");
-            fs::remove(rpm);
+            if (policy != Download::approve) {
+                fs::remove(rpm);
+            } else {
+                fs::rename(rpm, cache.root / "approved.rpm");
+            }
         }
         writefile(path, prefix);
         p = load(path, a);
     }
     check(a.size > fs::file_size(path) && a.size <= INT64_MAX, "Invalid RPM size");
     if (inspect) {
-        report_signature(path);
+        report_signature(path, policy == Download::approve);
+    }
+    p->size_package = a.size;
+    if (policy == Download::pending) {
+        return p;
     }
     if (path != cached) {
         fs::rename(path, cached);
@@ -142,7 +156,6 @@ Package package(Asset a, const Cache& cache, bool full, bool inspect) {
         fs::last_write_time(cached, fs::file_time_type::clock::now());
     }
     p->pkgId = g_string_chunk_insert(p->chunk, a.digest.c_str());
-    p->size_package = a.size;
     return p;
 }
 

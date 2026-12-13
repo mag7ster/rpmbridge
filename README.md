@@ -39,7 +39,7 @@ See the [command reference](docs/commands.md) for filters, diagnostics and repai
 
 ## Security
 
-Only add sources you trust. By default, rpmbridge requires a SHA-256 checksum and HTTP range support. DNF checks RPM signatures, so an unsigned package can appear in search results and still fail to install.
+Only add sources you trust. By default, rpmbridge requires a SHA-256 checksum and HTTP range support. For signed RPMs without a published digest, see [manual approval](docs/configuration.md#manual-checksum-approval). DNF checks RPM signatures, so an unsigned package can appear in search results and still fail to install.
 
 For trusted release sources, [`--allow-unsigned`](docs/configuration.md#checksums-and-trust) disables RPM signature checks for that source and its future updates. SHA-256 remains mandatory.
 

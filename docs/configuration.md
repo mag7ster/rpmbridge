@@ -32,7 +32,8 @@ For release providers, `source.package = "myapp"` requires the exact RPM name in
 
 | source.provider | Required fields | Optional fields |
 | --- | --- | --- |
-| github, codeberg | repository | host, tag, asset, include_prereleases |
+| github | repository | host, tag, asset, include_prereleases, github_html |
+| codeberg | repository | host, tag, asset, include_prereleases |
 | gitlab | repository | host, tag, asset |
 | forgejo, gitea | host, repository | tag, asset, include_prereleases |
 | direct | url | |
@@ -45,6 +46,38 @@ Release providers select the first matching release in API order, searching at m
 Set `include_prereleases = true` under `[source]` to consider both stable releases and prereleases. Tag and asset filters still apply. By default, discovery and diagnostics skip releases marked as prereleases. Drafts are always skipped.
 
 This option requires a profile with a `prerelease` field. The built-in GitLab profile has no such field. Use `tag` to select a release channel when the project distinguishes channels by tag. rpmbridge does not infer prerelease status from version strings.
+
+### Optional GitHub authentication
+
+For system DNF operations, an administrator can put one [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) in `/etc/rpmbridge/github.token`. Use a dedicated, expiring token limited to public repositories with no write access. All system workers share the `rpmbridge` account and can read this file. Never use a token with private repository access. Keep it out of TOML, shell arguments and environment variables.
+
+For initial setup, create the file once and paste the token as a single line in the editor.
+
+```sh
+sudo install -o root -g rpmbridge -m 0640 /dev/null /etc/rpmbridge/github.token
+sudoedit /etc/rpmbridge/github.token
+```
+
+The token takes precedence over `github_html` for `provider = "github"` without a host override. Only project and release-list requests to `https://api.github.com` receive the token. Authenticated requests reject redirects. Update `source.repository` if a project moves. Ordinary user sessions keep using anonymous access and their own caches.
+
+### GitHub release discovery
+
+Public GitHub sources use HTML by default when no token is available. Set `github_html = false` under `[source]` to select REST explicitly. GitHub Enterprise and other host overrides always use their configured API.
+
+```toml
+[source]
+provider = "github"
+repository = "owner/project"
+asset = "app-*.${basearch}.rpm"
+```
+
+The worker checks the first releases page and up to four asset lists. It pairs each RPM with the SHA-256 in its own row and probes the download URL for the exact size. GitHub can change the page markup, including prerelease badges. Use REST if prerelease exclusion is critical.
+
+Unrecognized markup, a missing digest, an oversized document or HTTP 404/410 triggers a fresh search through the REST API. If the HTML search finds no matching package, REST handles deeper history. A configured `trust.min_release_age` always uses REST for the publication timestamp. Network errors and rate limits do not trigger a switch to REST.
+
+The worker reads the archive notice from the same releases page. Successful HTML discovery uses no REST requests, even with `--refresh`. When the worker needs the anonymous GitHub API, it warns once per source per worker run that requests count against the shared IP quota.
+
+### JSON and HTML sources
 
 JSON sources use jsoncons JSONPath. `items` selects records. Each of the remaining paths must match one value per record. Size is in bytes. Digests are SHA-256 hex strings, optionally prefixed with `sha256:`.
 
@@ -127,6 +160,21 @@ allow_unsigned = true
 This disables DNF package signature checks for **all packages and future updates** from that source, including signed packages. System RPM policy may still require signatures. Every RPM must have an external SHA-256 even with `allow_full_download = true`. A compromised publisher can replace both an RPM and its checksum. Remove the setting to restore signature checks.
 
 The exception applies to release profiles and to direct URLs with an independently verified digest pinned via `checksum.provider = "config"`. Update both the direct URL and pin for each new version. Mirror lists and metalinks are incompatible with this setting.
+
+## Manual checksum approval
+
+For one signed RPM with no published SHA-256, add the following to the source file.
+
+```toml
+[trust]
+missing_checksum = "manual"
+```
+
+Keep the default checksum provider and leave `allow_full_download` and `allow_unsigned` off. Size and HTTP ranges are still required. Omit `source.digest` for JSON records without a digest field. A published checksum takes precedence. An invalid checksum still fails.
+
+Use [approve](commands.md#when-the-publisher-provides-no-checksum) to create `/etc/rpmbridge/approvals.d/ID.toml`. Each source has one editable record with four strings. The exact `url`, `nevra` and `header_sha256` identify the candidate. The header hash covers the RPM prefix through the end of its main header. The `sha256` field pins the complete file. Both hashes use 64 lowercase hexadecimal digits. Preserve root ownership and worker read access when editing. An edit or deletion invalidates cached metadata on the next run. Delete the record to revoke approval. A changed URL, NEVRA or header requires a new approval when the digest is missing.
+
+The root cache at `/var/cache/rpmbridge/approved/ID.rpm` holds one RPM per source, up to 2 GiB, outside the metadata budget. A new approval replaces it. Removing the source with `dnf rpmbridge remove` deletes both files. You can delete the cached RPM independently. DNF downloads the package normally if the file is absent, its digest differs or a custom download destination is used.
 
 ## Minimum release age
 

@@ -1,3 +1,4 @@
+#include "approval.h"
 #include "hash.h"
 #include "lock.h"
 #include "run.h"
@@ -13,10 +14,13 @@
 #include <future>
 #include <iostream>
 #include <libdnf5/base/base.hpp>
+#include <libdnf5/base/transaction.hpp>
+#include <libdnf5/base/transaction_package.hpp>
 #include <libdnf5/conf/vars.hpp>
 #include <libdnf5/plugin/iplugin.hpp>
 #include <libdnf5/repo/repo.hpp>
 #include <libdnf5/repo/repo_sack.hpp>
+#include <libdnf5/rpm/package.hpp>
 #include <map>
 #include <stdexcept>
 #include <toml++/toml.hpp>
@@ -32,13 +36,47 @@ using P = Option::Priority;
 namespace {
 std::exception_ptr last_error;
 
-class Rpmbridge final : public plugin::IPlugin {
+class Rpmbridge final : public plugin::IPlugin2_1 {
     std::map<fs::path, repo::RepoWeakPtr> sources;
 
     std::deque<TemporaryDirectory> snapshots;
 
 public:
-    using IPlugin::IPlugin;
+    using IPlugin2_1::IPlugin2_1;
+
+    void goal_resolved(const base::Transaction& transaction) override {
+        for (auto& item : transaction.get_transaction_packages()) {
+            auto pkg = item.get_package();
+            auto repo = pkg.get_repo_id();
+            if (!repo.starts_with("rpmbridge-")) {
+                continue;
+            }
+            auto id = repo.substr(10);
+            if (!sources.contains(fs::path("/etc/rpmbridge/sources.d") / (id + ".toml"))) {
+                continue;
+            }
+            auto digest = pkg.get_checksum().get_checksum();
+            if (digest.starts_with(pending_prefix)) {
+                throw std::runtime_error(pkg.get_nevra() +
+                                         " has no approved SHA-256. Run sudo dnf rpmbridge approve " + id);
+            }
+            auto cached = approved_cache / (id + ".rpm");
+            if (geteuid() != 0 || !fs::exists(cached) || pkg.is_available_locally()) {
+                continue;
+            }
+            fs::path dest = pkg.get_package_path();
+            if (dest.parent_path() != fs::path(pkg.get_repo()->get_cachedir()) / "packages" ||
+                dest.filename() == "." || dest.filename() == ".." || dest.filename().empty()) {
+                continue;
+            }
+            fs::create_directories(dest.parent_path());
+            TemporaryDirectory tmp(dest.parent_path() / ".rpmbridge-XXXXXX");
+            auto copy = tmp.path() / "package.rpm";
+            if (worker::copy_rpm(cached, copy) == digest) {
+                fs::rename(copy, dest);
+            }
+        }
+    }
 
     PluginAPIVersion get_api_version() const noexcept override { return PLUGIN_API_VERSION; }
 
@@ -85,7 +123,6 @@ public:
             cfg.get_name_option().set(P::PLUGINDEFAULT, id);
             cfg.get_enabled_option().set(P::PLUGINDEFAULT, true);
             cfg.get_pkg_gpgcheck_option().set(P::PLUGINDEFAULT, true);
-            cfg.get_skip_if_unavailable_option().set(P::PLUGINDEFAULT, true);
             cfg.get_metadata_expire_option().set(P::PLUGINDEFAULT, 0);
             sources.emplace(path, repo);
         }

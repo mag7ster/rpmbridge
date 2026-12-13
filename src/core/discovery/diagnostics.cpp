@@ -62,7 +62,7 @@ void review_candidates(const Diagnostics& report, const toml::table& cfg, const 
             auto assets = discover(exact, read);
             check(assets.size() == 1 && !assets.front().digest.empty(),
                   "Expected one RPM with external SHA-256");
-            auto p = package(assets.front(), scratch, false, true);
+            auto p = package(assets.front(), scratch, Download::headers, true);
             std::cerr << "  " << p->name << "-" << p->version << "-" << p->release << "." << p->arch << '\n';
             if (auto expected = source["package"].value<std::string>(); expected && *expected != p->name) {
                 std::cerr << "Expected package " << *expected << ", review the source manually.\n";

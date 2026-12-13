@@ -13,6 +13,7 @@ const std::map<std::string, std::string> descriptions = {
     {"add", "Inspect a release and save a new source"},
     {"list", "Show enabled and disabled sources"},
     {"info", "Print a source file"},
+    {"approve", "Download and confirm one signed RPM without a published checksum"},
     {"check", "Inspect RPM metadata and diagnose source changes"},
     {"repair", "Review and apply a release filter change"},
     {"validate", "Validate configuration offline"},

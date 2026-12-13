@@ -3,15 +3,53 @@
 #include "run.h"
 #include "workspace.h"
 
+#include <array>
 #include <fcntl.h>
 #include <fstream>
+#include <glib.h>
 #include <linux/openat2.h>
+#include <memory>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 namespace rpmbridge::dnf::worker {
 namespace fs = std::filesystem;
+
+std::string copy_rpm(const fs::path& source, const fs::path& dest) {
+    open_how how{.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK, .resolve = RESOLVE_NO_SYMLINKS};
+    int fd = static_cast<int>(syscall(SYS_openat2, AT_FDCWD, source.c_str(), &how, sizeof(how)));
+    struct stat st{};
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size <= 0 ||
+        st.st_size > (1LL << 31)) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        throw std::runtime_error("Invalid staged RPM");
+    }
+    std::unique_ptr<FILE, decltype(&fclose)> input(fdopen(fd, "rb"), fclose);
+    if (!input) {
+        close(fd);
+        throw std::runtime_error("Cannot open staged RPM");
+    }
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(dest, std::ios::binary);
+    std::unique_ptr<GChecksum, decltype(&g_checksum_free)> sum(g_checksum_new(G_CHECKSUM_SHA256),
+                                                               g_checksum_free);
+    std::array<unsigned char, 65536> bytes;
+    for (auto left = st.st_size; left > 0;) {
+        auto n = fread(bytes.data(), 1, std::min<size_t>(left, bytes.size()), input.get());
+        if (!n) {
+            throw std::runtime_error("Incomplete staged RPM");
+        }
+        g_checksum_update(sum.get(), bytes.data(), n);
+        out.write(reinterpret_cast<const char*>(bytes.data()), n);
+        left -= n;
+    }
+    out.close();
+    return g_checksum_get_string(sum.get());
+}
 
 // All path components below the worker cache are untrusted, even after the child exits.
 std::string output(const fs::path& path, bool optional) {

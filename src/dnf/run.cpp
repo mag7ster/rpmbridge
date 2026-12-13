@@ -82,6 +82,11 @@ void suggest(const Variables& vars, const std::filesystem::path& directory, cons
     }
 }
 
+void approve(const Variables& vars, const fs::path& source, const fs::path& directory) {
+    workspace(directory);
+    invoke(vars, false, "--approve"s, Input(source).path.string(), directory.string(), ""s);
+}
+
 void validate(const Variables& vars, const std::filesystem::path& source) {
     invoke(vars, false, "--check"s, Input(source).path.string());
 }

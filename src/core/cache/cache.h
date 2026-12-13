@@ -16,6 +16,8 @@ class Cache {
     std::optional<FileLock> lock;
     std::optional<TemporaryDirectory> staging;
     std::string prefix;
+    std::string github_token;
+    mutable bool warned_about_quota = false;
 
 public:
     const std::filesystem::path root;
@@ -30,6 +32,9 @@ public:
     Cache(const std::filesystem::path& root, const std::string& key);
     Cache(const Cache&) = delete;
     static bool complete(const std::filesystem::path& repo);
+
+    void authenticate_github(std::string token) { github_token = std::move(token); }
+
     bool begin(PrepareMode mode, std::string_view profile = {});
     std::filesystem::path generation(const std::string& identity) const;
     std::string document(const std::string& url, std::chrono::seconds lifetime = {}) const;

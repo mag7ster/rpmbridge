@@ -1,6 +1,7 @@
 #include "providers.h"
 
 #include "config.h"
+#include "github.h"
 #include "net/http.h"
 #include "profiles/profile.h"
 
@@ -8,6 +9,7 @@
 #include <fnmatch.h>
 #include <format>
 #include <glib.h>
+#include <iostream>
 #include <jsoncons/json.hpp>
 #include <jsoncons_ext/jsonpath/jsonpath.hpp>
 #include <map>
@@ -65,6 +67,73 @@ json release_field(const toml::table& p, const json& row, const std::string& key
         throw SourceUnavailable("Missing profile." + key + " in release API");
     }
     return json(jsoncons::null_type{});
+}
+
+struct ReleaseFilter {
+    const std::string& tag;
+    const std::string& asset;
+    Diagnostics* report;
+
+    bool skip(bool other_tag) const {
+        return other_tag && (!report || !report->tag.empty() || asset == "*.rpm" || asset == "*");
+    }
+
+    bool matches(const std::string& version, bool other_tag, const std::string& name) const {
+        bool other_asset = fnmatch(asset.c_str(), name.c_str(), 0);
+        if (report && name.ends_with(".rpm") && (other_tag ? !other_asset : other_asset) &&
+            (report->tag.empty() || report->tag == version)) {
+            if (report->tag != version) {
+                report->candidates.clear();
+                report->tag = version;
+                report->tag_changed = other_tag;
+            }
+            if (report->candidates.size() < 6) {
+                report->candidates.push_back(name);
+            }
+        }
+        return !other_tag && !other_asset;
+    }
+
+    void selected(const std::string& version) const {
+        if (report && report->tag == version) {
+            report->tag.clear();
+            report->candidates.clear();
+        }
+    }
+};
+
+std::vector<Asset> github_html(const std::string& repo, bool include_prereleases, const ReleaseFilter& filter,
+                               const Document& read) {
+    auto web = "https://github.com/" + repo + "/releases";
+    int fragments = 0;
+    bool archived = false;
+    auto releases = github_releases(read(web), repo, archived);
+    if (filter.report) {
+        filter.report->html_archived = archived;
+    }
+    for (const auto& release : releases) {
+        if (release.prerelease && !include_prereleases) {
+            continue;
+        }
+        const auto& version = release.tag;
+        bool other_tag = fnmatch(filter.tag.c_str(), version.c_str(), 0);
+        if (filter.skip(other_tag)) {
+            continue;
+        }
+        // Bound extra page requests before falling back to paginated REST discovery.
+        if (++fragments > 4) {
+            break;
+        }
+        auto files = github_assets(read(web + "/expanded_assets/" + version), repo, version);
+        std::erase_if(files,
+                      [&](const Asset& file) { return !filter.matches(version, other_tag, file.name); });
+        if (!files.empty()) {
+            filter.selected(version);
+            check(files.size() <= 100, "Narrow source.asset to at most 100 packages");
+            return files;
+        }
+    }
+    return {};
 }
 
 void find_checksums(const toml::table& p, const json& entries, std::vector<Asset>& result) {
@@ -137,6 +206,30 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
     auto tag = src["tag"].value_or(std::string("*"));
     const bool include_prereleases = src["include_prereleases"].value_or(false);
     auto asset = src["asset"].value_or(std::string("*.rpm"));
+    ReleaseFilter filter{tag, asset, report};
+    // HTML can show the last edit instead of the publication time.
+    if (provider == "github" && !src["host"] &&
+        p["host"].value_or(std::string{}) == "https://api.github.com" && src["github_html"].value_or(true) &&
+        !age.count()) {
+        Diagnostics candidate;
+        try {
+            auto files =
+                github_html(repo, include_prereleases, {tag, asset, report ? &candidate : nullptr}, read);
+            if (!files.empty()) {
+                if (report) {
+                    *report = std::move(candidate);
+                }
+                return files;
+            }
+        } catch (const GithubLayoutError& error) {
+            std::cerr << "GitHub HTML (" << repo << "): " << error.what()
+                      << ". Report unexpected markup at https://github.com/mag7ster/rpmbridge/issues\n";
+        } catch (const DocumentMissing&) {
+            // The web UI may have removed the asset fragment endpoint.
+        } catch (const DocumentTooLarge&) {
+            // The release API can request smaller pages.
+        }
+    }
     std::string previous;
     int page = 1;
     for (int request = 0; request < 10; ++request) {
@@ -174,27 +267,15 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                 continue;
             }
             auto version = release_field(p, release, "tag").as<std::string>();
-            bool other_tag = fnmatch(tag.c_str(), version.c_str(), 0);
-            if (other_tag && (!report || !report->tag.empty() || asset == "*.rpm" || asset == "*")) {
+            bool other_tag = fnmatch(filter.tag.c_str(), version.c_str(), 0);
+            if (filter.skip(other_tag)) {
                 continue;
             }
             auto entries = jsoncons::jsonpath::json_query(release, p["assets"].value_or(std::string{}));
             std::vector<Asset> result;
             for (auto& entry : entries.array_range()) {
                 auto name = release_field(p, entry, "name").as<std::string>();
-                bool other_asset = fnmatch(asset.c_str(), name.c_str(), 0);
-                if (report && name.ends_with(".rpm") && (other_tag ? !other_asset : other_asset) &&
-                    (report->tag.empty() || report->tag == version)) {
-                    if (report->tag != version) {
-                        report->candidates.clear();
-                        report->tag = version;
-                        report->tag_changed = other_tag;
-                    }
-                    if (report->candidates.size() < 6) {
-                        report->candidates.push_back(name);
-                    }
-                }
-                if (other_tag || other_asset) {
+                if (!filter.matches(version, other_tag, name)) {
                     continue;
                 }
                 auto digest = release_field(p, entry, "digest"), size = release_field(p, entry, "size");
@@ -204,10 +285,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             if (result.empty()) {
                 continue;
             }
-            if (report && report->tag == version) {
-                report->tag.clear();
-                report->candidates.clear();
-            }
+            filter.selected(version);
             if (age.count()) {
                 auto date = release_field(p, release, "published_at");
                 auto text = date.is_string() ? date.as<std::string>() : "";

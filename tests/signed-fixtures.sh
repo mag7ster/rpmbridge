@@ -12,9 +12,10 @@ gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key \
     'rpmbridge test <test@example.invalid>' rsa3072 sign 1d
 key=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr" { print $10; exit }')
 gpg --batch --armor --export "$key" > "$out/key.asc"
-for version in 1 2; do
-    cat > "$GNUPGHOME/test.spec" <<SPEC
-Name: rpmbridge-fixture
+for name in rpmbridge-fixture rpmbridge-other; do
+    for version in 1 2; do
+        cat > "$GNUPGHOME/test.spec" <<SPEC
+Name: $name
 Version: $version
 Release: 1
 Summary: Disposable transaction fixture
@@ -23,12 +24,13 @@ BuildArch: noarch
 %description
 Test data only.
 %install
-mkdir -p %{buildroot}/usr/share/rpmbridge-fixture
-echo $version > %{buildroot}/usr/share/rpmbridge-fixture/version
+mkdir -p %{buildroot}/usr/share/$name
+echo $version > %{buildroot}/usr/share/$name/version
 %files
-/usr/share/rpmbridge-fixture
+/usr/share/$name
 SPEC
-    rpmbuild -bb --define "_topdir $GNUPGHOME" "$GNUPGHOME/test.spec"
-    cp "$GNUPGHOME/RPMS/noarch/rpmbridge-fixture-$version-1.noarch.rpm" "$out/$version.rpm"
-    rpmsign --define "_openpgp_sign_id $key" --addsign "$out/$version.rpm"
+        rpmbuild -bb --define "_topdir $GNUPGHOME" "$GNUPGHOME/test.spec"
+        cp "$GNUPGHOME/RPMS/noarch/$name-$version-1.noarch.rpm" "$out/$name-$version.rpm"
+        rpmsign --define "_openpgp_sign_id $key" --addsign "$out/$name-$version.rpm"
+    done
 done

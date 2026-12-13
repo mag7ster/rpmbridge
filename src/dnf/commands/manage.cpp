@@ -1,6 +1,8 @@
 #include "manage.h"
 
 #include "../run.h"
+#include "../workspace.h"
+#include "approval.h"
 #include "hash.h"
 #include "lock.h"
 #include "temporary_directory.h"
@@ -175,10 +177,57 @@ void Management::run() {
     if (!fs::is_regular_file(file)) {
         throw std::runtime_error("Unknown source: " + id);
     }
+    if (action == "approve") {
+        if (geteuid() != 0 || config.get_assumeyes_option().get_value()) {
+            throw std::runtime_error("Run sudo dnf rpmbridge approve without -y to review the checksum");
+        }
+        FileLock guard(dir, FileLock::Mode::exclusive);
+        std::cout << "Download one complete RPM for " << id << " to calculate its SHA-256? " << std::flush;
+        if (!libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
+            return;
+        }
+        TemporaryDirectory scratch("/tmp/rpmbridge-XXXXXX");
+        worker::approve(vars, file, scratch.path());
+        auto record = toml::parse(worker::output(scratch.path() / "approval.toml"));
+        validate_approval(record);
+        TemporaryDirectory stage(approved_cache / ".approve-XXXXXX");
+        auto rpm = stage.path() / "package.rpm";
+        auto digest = worker::copy_rpm(scratch.path() / "approved.rpm", rpm);
+        if (digest != record["sha256"].value_or(std::string{})) {
+            throw std::runtime_error("Staged RPM digest mismatch");
+        }
+        std::cout << record << "\n"
+                  << fs::file_size(rpm)
+                  << " bytes. A local hash does not verify the publisher. DNF will check the "
+                     "signature.\nTrust these bytes and replace the previous approval? "
+                  << std::flush;
+        if (!libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
+            return;
+        }
+        TemporaryDirectory staging(approvals / ".approve-XXXXXX");
+        auto next = staging.path() / "approval.toml";
+        std::ostringstream text;
+        text << record << '\n';
+        worker::save(next, text.str());
+        if (chown(next.c_str(), 0, worker::account().gid)) {
+            throw std::system_error(errno, std::generic_category(), "Cannot share approval with worker");
+        }
+        auto permissions = fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read;
+        fs::permissions(next, permissions | (fs::status(file).permissions() & fs::perms::others_read));
+        fs::permissions(rpm, fs::perms::owner_read | fs::perms::owner_write);
+        fs::rename(rpm, approved_cache / (id + ".rpm"));
+        fs::rename(next, approvals / (id + ".toml"));
+        std::cout << "Approved " << id << ". Retry the DNF transaction.\n";
+        return;
+    }
     if (action == "info") {
         std::cout << file << '\n' << std::ifstream(file).rdbuf();
     } else if (action == "validate") {
         worker::validate(vars, file);
+        auto approval = approvals / (id + ".toml");
+        if (fs::exists(approval)) {
+            validate_approval(toml::parse_file(approval.string()));
+        }
     } else if (action == "check") {
         FileLock guard(dir, FileLock::Mode::shared);
         worker::inspect(vars, file, cache(id));
@@ -201,6 +250,8 @@ void Management::run() {
     } else if (action == "remove") {
         std::cout << "Remove " << file << "? " << std::flush;
         if (libdnf5::cli::utils::userconfirm::userconfirm(config, false)) {
+            fs::remove(approvals / (id + ".toml"));
+            fs::remove(approved_cache / (id + ".rpm"));
             fs::remove(file);
             auto root = cache(id);
             if (fs::is_directory(fs::symlink_status(root))) {

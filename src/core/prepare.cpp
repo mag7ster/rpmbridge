@@ -1,5 +1,6 @@
 #include "prepare.h"
 
+#include "approval.h"
 #include "cache/cache.h"
 #include "config.h"
 #include "discovery/diagnostics.h"
@@ -11,16 +12,48 @@
 
 #include <format>
 #include <fstream>
+#include <grp.h>
 #include <iostream>
 #include <map>
+#include <re2/re2.h>
 #include <set>
 #include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace rpmbridge::core {
 
 namespace fs = std::filesystem;
 
 namespace {
+std::string github_token() {
+    constexpr auto path = "/etc/rpmbridge/github.token";
+    struct stat info{};
+    if (lstat(path, &info) != 0) {
+        if (errno == ENOENT || errno == EACCES) {
+            return {};
+        }
+        throw SourceUnavailable("Cannot inspect /etc/rpmbridge/github.token");
+    }
+    auto* group = getgrnam("rpmbridge");
+    if (!group || (geteuid() != 0 && getegid() != group->gr_gid)) {
+        return {};
+    }
+    if (!S_ISREG(info.st_mode) || info.st_uid != 0 || info.st_gid != group->gr_gid ||
+        (info.st_mode & 07777) != 0640 || info.st_size > 512) {
+        throw SourceUnavailable(
+            "Expected a regular /etc/rpmbridge/github.token owned by root:rpmbridge with mode 0640");
+    }
+    auto token = readfile(path);
+    if (token.ends_with('\n')) {
+        token.pop_back();
+    }
+    if (!RE2::FullMatch(token, "github_pat_[a-zA-Z0-9_]+")) {
+        throw SourceUnavailable("Expected a fine-grained GitHub token in /etc/rpmbridge/github.token");
+    }
+    return token;
+}
+
 struct History {
     fs::path status;
     std::string old, tag, previous;
@@ -39,7 +72,7 @@ struct History {
 };
 
 std::string source_status(const Diagnostics& report, Cache& cache, PrepareMode mode, const std::string& old) {
-    std::string state;
+    std::string state = report.html_archived ? "Archived" : "";
     if (!report.project.empty()) {
         try {
             if (archived(cache.document(report.project, mode == PrepareMode::normal
@@ -100,6 +133,9 @@ void save_suggestion(const fs::path& file, const std::string& text, const toml::
         }
     }
     source.insert("package", name);
+    if (cfg["trust"]["missing_checksum"]) {
+        original.insert_or_assign("trust", *cfg["trust"].as_table());
+    }
     output << original << '\n';
     writefile(file, output.str());
     std::string id = name;
@@ -124,9 +160,27 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     if (!profile.empty()) {
         mapping << profile;
     }
+    const bool approving = mode == PrepareMode::approve;
+    toml::table approval;
+    if (!approving && cfg["trust"]["missing_checksum"]) {
+        auto path = approvals / (file.extension() == ".disabled" ? file.stem() : file.filename());
+        if (fs::exists(path)) {
+            approval = toml::parse(readfile(path));
+            validate_approval(approval);
+        }
+        mapping << "\nmanual-v1\n" << approval;
+    }
     Cache cache(root, key);
     if (!cache.begin(mode, mapping.view())) {
         return;
+    }
+    if (cfg["source"]["provider"].value_or(std::string{}) == "github" && !cfg["source"]["host"] &&
+        profile["host"].value_or(std::string{}) == "https://api.github.com") {
+        auto token = github_token();
+        if (!token.empty()) {
+            cache.authenticate_github(std::move(token));
+            cfg["source"].as_table()->insert_or_assign("github_html", false);
+        }
     }
     const bool checking = mode == PrepareMode::inspect;
     std::map<std::string, std::string> pages;
@@ -177,6 +231,10 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     } else {
         assets = from_source([&] { return discover(cfg, read, &report); });
     }
+    const bool manual = cfg["trust"]["missing_checksum"].is_string();
+    check(!manual || assets.size() <= 1, "Manual approval requires a single RPM. Narrow source.asset");
+    check(!approving || (manual && assets.size() == 1 && assets.front().digest.empty()),
+          "Approval requires trust.missing_checksum = 'manual' and one RPM without a checksum");
     auto state = source_status(report, cache, mode, history.old);
     check(assets.size() <= 100, "Expected at most 100 RPMs");
     cr_package_parser_init();
@@ -210,9 +268,12 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
         if (allow_unsigned) {
             check(!asset.digest.empty(), "trust.allow_unsigned requires an external SHA-256 for each RPM");
         }
-        auto p = from_source([&] {
-            return package(asset, cache, cfg["metadata"]["allow_full_download"].value_or(false), inspect);
-        });
+        const bool missing = asset.digest.empty();
+        auto policy = approving                                                ? Download::approve
+                      : manual && missing                                      ? Download::pending
+                      : cfg["metadata"]["allow_full_download"].value_or(false) ? Download::fallback
+                                                                               : Download::headers;
+        auto p = from_source([&] { return package(asset, cache, policy, inspect || approving); });
         std::unique_ptr<char, decltype(&g_free)> name{cr_package_nevra(p.get()), g_free};
         check(name != nullptr, "Missing RPM NEVRA");
         check(names.insert(name.get()).second, "Duplicate NEVRA, narrow source.asset");
@@ -220,6 +281,32 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
             auto mismatch = std::string("Expected package ") + *expected + ", got " + p->name;
             record(mismatch);
             throw SourceUnavailable(mismatch);
+        }
+        if (approving) {
+            toml::table record{{"url", asset.url},
+                               {"nevra", std::string(name.get())},
+                               {"sha256", std::string(p->pkgId)},
+                               {"header_sha256", sha(readfile(root / (std::string(p->pkgId) + ".header")))}};
+            validate_approval(record);
+            std::ostringstream result;
+            result << record << '\n';
+            writefile(root / "approval.toml", result.str());
+            return;
+        }
+        if (policy == Download::pending) {
+            std::string header = p->pkgId;
+            std::string digest;
+            if (approval["url"].value_or(std::string{}) == asset.url &&
+                approval["nevra"].value_or(std::string{}) == name.get() &&
+                approval["header_sha256"].value_or(std::string{}) == header) {
+                digest = approval["sha256"].value_or(std::string{});
+            } else {
+                digest = std::string(pending_prefix) + header.substr(pending_prefix.size());
+                if (inspect) {
+                    std::cerr << "No SHA-256. Run dnf rpmbridge approve ID before installation.\n";
+                }
+            }
+            p->pkgId = g_string_chunk_insert(p->chunk, digest.c_str());
         }
         if (inspect) {
             std::cerr << name.get() << "  " << asset.url << '\n';

@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include "approval.h"
 #include "fixtures.h"
 
 namespace rpmbridge::core {
@@ -19,6 +20,34 @@ TEST_F(Validation, ReleasePoliciesAreIndependent) {
             }
         }
     }
+}
+
+TEST_F(Validation, ManualApprovalRequiresSignatureAndExplicitDownload) {
+    toml::table cfg{{"source", from_url("https://github.com/a/b", "")},
+                    {"trust", toml::table{{"missing_checksum", "manual"}}}};
+    EXPECT_NO_THROW(validate(cfg));
+    auto& trust = *cfg["trust"].as_table();
+    trust.insert("allow_unsigned", true);
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+    trust.erase("allow_unsigned");
+    cfg.insert("metadata", toml::table{{"allow_full_download", true}});
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+    cfg.erase("metadata");
+    trust.insert_or_assign("missing_checksum", "ignore");
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+}
+
+TEST_F(Validation, ApprovalRequiresBothHashesAndExactFields) {
+    toml::table record{{"url", "https://example.org/a.rpm"},
+                       {"nevra", "a-1-1.noarch"},
+                       {"sha256", std::string(64, 'a')},
+                       {"header_sha256", std::string(64, 'b')}};
+    EXPECT_NO_THROW(validate_approval(record));
+    record.insert("extra", true);
+    EXPECT_THROW(validate_approval(record), std::runtime_error);
+    record.erase("extra");
+    record.insert_or_assign("sha256", "bad");
+    EXPECT_THROW(validate_approval(record), std::runtime_error);
 }
 
 TEST_F(Validation, AcceptsVersionOne) {

@@ -85,10 +85,11 @@ int main(int argc, char** argv) {
             core::writefile(file, text.str());
             core::prepare(file, root / "cache", core::PrepareMode::suggest,
                           rpmbridge::source_key(text.str(), vars), vars);
-        } else if (mode == "--inspect" && argc == 5) {
+        } else if ((mode == "--inspect" || mode == "--approve") && argc == 5) {
             fs::create_directories(argv[3]);
             restrict_writes({argv[3], fs::path(argv[4]).parent_path()});
-            core::prepare(argv[2], argv[3], core::PrepareMode::inspect,
+            core::prepare(argv[2], argv[3],
+                          mode == "--approve" ? core::PrepareMode::approve : core::PrepareMode::inspect,
                           rpmbridge::source_key(core::readfile(argv[2]), vars), vars, argv[4]);
         } else if (argc == 5) {
             const std::string_view action = argv[3];

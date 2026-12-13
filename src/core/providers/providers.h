@@ -14,6 +14,7 @@ struct Diagnostics {
     std::vector<std::string> candidates;
     std::string delay;
     bool tag_changed = false;
+    bool html_archived = false;
 };
 
 bool archived(const std::string& body);

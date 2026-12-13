@@ -71,8 +71,21 @@ toml::table validate(const toml::table& cfg) {
             if (table == "trust" && k == "min_release_age") {
                 continue;
             }
+            if (table == "trust" && k == "missing_checksum") {
+                check(value.value_or(std::string{}) == "manual" && sum == "api" &&
+                          !cfg["metadata"]["allow_full_download"].value_or(false) &&
+                          !cfg["trust"]["allow_unsigned"].value_or(false),
+                      "trust.missing_checksum = 'manual' requires API checksums, signed RPMs and "
+                      "allow_full_download = false");
+                continue;
+            }
             if (table == "metadata" || table == "trust") {
                 ok = value.is_boolean() && k == (table == "trust" ? "allow_unsigned" : "allow_full_download");
+            } else if (src == "github" && table == "source" && k == "github_html") {
+                check(value.is_boolean() && !cfg["source"]["host"] &&
+                          release_profile["host"].value_or(std::string{}) == "https://api.github.com",
+                      "Set source.github_html to true or false only for public GitHub without source.host");
+                continue;
             } else if (release && table == "source" && k == "include_prereleases") {
                 check(value.is_boolean(), "Set source.include_prereleases to true or false");
                 continue;

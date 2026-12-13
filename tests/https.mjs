@@ -22,6 +22,7 @@ import {
     copyFileSync
 } from 'node:fs';
 import {createServer} from 'node:https';
+import {createServer as createProxy} from 'node:http';
 import {promisify} from 'node:util';
 
 assert(existsSync('/run/.containerenv'), 'Use a disposable Podman container');
@@ -40,13 +41,47 @@ try {
     execFileSync('openssl',
                  [
                      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
-                     '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', tmp + '/key', '-out', tmp + '/cert'
+                     '-addext', 'subjectAltName=IP:127.0.0.1,DNS:api.github.com,DNS:github.com', '-keyout', tmp + '/key', '-out', tmp + '/cert'
                  ],
                  {stdio : 'ignore'});
     copyFileSync(tmp + '/cert', anchor);
     execFileSync('update-ca-trust', [ 'extract' ]);
     server = createServer({cert : readFileSync(anchor), key : readFileSync(tmp + '/key')}, (req, res) => {
         requests++;
+        if (req.headers.host === 'github.com') {
+            assert.equal(req.headers.authorization, undefined);
+            const html = name => readFileSync(new URL('./fixtures/api/github-' + name + '.html', import.meta.url), 'utf8');
+            if (req.url === '/a/b/releases')
+                return res.end(scenario === 'broken-layout' ? '<html></html>' : html('releases'));
+            if (scenario === 'missing-fragment')
+                return res.writeHead(404).end();
+            if (req.url === '/a/b/releases/expanded_assets/v1')
+                return res.end(html('assets').replace('a'.repeat(64), sha(rpm)));
+            assert.equal(req.url, '/a/b/releases/download/v1/app.rpm');
+            if (req.method === 'HEAD')
+                return res.writeHead(200, {'Content-Length': rpm.length}).end();
+            req.url = '/test.rpm';
+        }
+        if (req.headers.host === 'api.github.com') {
+            assert.notEqual(scenario, 'html-only');
+            assert.equal(req.headers.authorization, ['broken-layout', 'missing-fragment'].includes(scenario) ? undefined : 'Bearer github_pat_fixture');
+            if (scenario === 'moved')
+                return res.writeHead(302, {Location: url + '/manifest'}).end();
+            if (req.url === '/repos/a/b')
+                return res.end(JSON.stringify({archived: false}));
+            assert.equal(req.url, '/repos/a/b/releases?per_page=30&page=1');
+            const assets = [{name: 'app.rpm', browser_download_url: url + '/test.rpm',
+                             digest: 'sha256:' + sha(rpm), size: rpm.length}];
+            return res.end(JSON.stringify([{tag_name: 'v1', assets}]));
+        }
+        assert.equal(req.headers.authorization, undefined);
+        if (req.url === '/forbidden')
+            return res.writeHead(403).end();
+        if (req.url === '/exhausted')
+            return res.writeHead(403, {'X-RateLimit-Remaining': '0',
+                                      'X-RateLimit-Reset': Math.floor(Date.now()/1000) + 600}).end();
+        if (req.url.startsWith('/fc') && scenario === 'limited')
+            return res.writeHead(429, {'Retry-After': 120}).end();
         if (/^\/fc[0-9]+\/\w+\/manifest$/.test(req.url)) {
             targetRequests.push(req.url);
             return res.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
@@ -145,6 +180,47 @@ try {
     url = 'https://127.0.0.1:' + server.address().port;
     const cfg = readFileSync(new URL("./fixtures/config/https.toml", import.meta.url), "utf8")
                     .replace("{origin}", url);
+    if (process.argv.includes('--dnf')) {
+        // Keep the entire test on loopback, including the authenticated API request.
+        const token = '/etc/rpmbridge/github.token';
+        writeFileSync(token, 'github_pat_fixture\n', {flag: 'wx', mode: 0o600});
+        files.push(token);
+        const proxy = createProxy();
+        proxy.on('connect', (req, socket) => {
+            assert(['api.github.com:443', 'github.com:443'].includes(req.url));
+            socket.write('HTTP/1.1 200 OK\r\n\r\n');
+            server.emit('connection', socket);
+        });
+        try {
+            await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+            const env = {https_proxy: 'http://127.0.0.1:' + proxy.address().port, no_proxy: '127.0.0.1'};
+            const source = new URL('./fixtures/config/github-html.toml', import.meta.url);
+            const config = readFileSync(source, 'utf8') + 'asset = "app.rpm"\n';
+            const path = tmp + '/authenticated.toml';
+            writeFileSync(path, config);
+            const attempt = () => promisify(execFile)(prepare, [path, tmp + '/auth', 'refresh', sha(config)], {env});
+            await assert.rejects(attempt(), /root:rpmbridge/);
+            execFileSync('chgrp', ['rpmbridge', token]);
+            chmodSync(token, 0o640);
+            assert.doesNotMatch((await attempt()).stderr, /anonymous GitHub REST API/);
+            scenario = 'moved';
+            await assert.rejects(attempt(), /repository moved/);
+            rmSync(token);
+            files.pop();
+            scenario = 'html-only';
+            assert.doesNotMatch((await attempt()).stderr, /anonymous GitHub REST API/);
+            scenario = 'broken-layout';
+            const fallback = await attempt();
+            assert.equal(fallback.stderr.match(/anonymous GitHub REST API/g)?.length, 1);
+            assert.match(fallback.stderr, /shared IP rate limit/);
+            scenario = 'missing-fragment';
+            assert.match((await attempt()).stderr, /shared IP rate limit/);
+        } finally {
+            proxy.close();
+            scenario = 'valid';
+            ranges = requests = 0;
+        }
+    }
     if (process.argv.includes('--benchmark')) {
         const measure = async (label, ...args) => {
             const start = performance.now(), before = requests;
@@ -187,19 +263,57 @@ try {
             'dnf', [ '-y', '--refresh', '--repo=rpmbridge-signed-fixture', op, pkg ], {timeout : 30000});
         writeFileSync(path, cfg, {flag : 'wx'});
         files.push(path);
-        rpm = readFileSync(bundle + '/1.rpm');
+        rpm = readFileSync(bundle + '/rpmbridge-fixture-1.rpm');
         await assert.rejects(transact('install'), /key|signature/i);
         execFileSync('rpm', ['--import', bundle + '/key.asc']);
         await transact('install');
         const installed = () => readFileSync('/usr/share/rpmbridge-fixture/version', 'utf8').trim();
         assert.equal(installed(), '1');
-        rpm = readFileSync(bundle + '/2.rpm');
+        rpm = readFileSync(bundle + '/rpmbridge-fixture-2.rpm');
         scenario = 'substitute';
         await assert.rejects(transact('upgrade'), /checksum|digest/i);
         assert.equal(installed(), '1');
         scenario = 'valid';
-        await transact('upgrade');
+        const approval = '/etc/rpmbridge/approvals.d/signed-fixture.toml';
+        const saved = '/var/cache/rpmbridge/approved/signed-fixture.rpm';
+        files.push(approval, saved);
+        writeFileSync(path, cfg.replace('digest = "$.digest"', '') + '\n[trust]\nmissing_checksum = "manual"\n');
+        await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge-signed-fixture', 'install', bundle + '/rpmbridge-other-1.rpm']);
+        const mixed = () => promisify(execFile)('dnf', [
+            '-y', '--repo=rpmbridge-signed-fixture', 'upgrade', pkg, bundle + '/rpmbridge-other-2.rpm'
+        ]);
+        const approve = () => promisify(execFile)('bash', ['-ec',
+            "printf 'y\\ny\\n' | dnf rpmbridge approve signed-fixture"]);
+        full = 0;
+        const pending = await promisify(execFile)('dnf', [
+            '--repo=rpmbridge-signed-fixture', '--setopt=optional_metadata_types=filelists',
+            'repoquery', '--available', '--files', pkg
+        ]);
+        assert(pending.stdout.includes('/usr/share/rpmbridge-fixture/version'));
+        await assert.rejects(mixed(), /rpmbridge approve signed-fixture/);
+        assert.equal(installed(), '1');
+        assert.equal(readFileSync('/usr/share/rpmbridge-other/version','utf8').trim(), '1');
+        assert.equal(full, 0);
+        await promisify(execFile)('dnf', ['--assumeno', 'rpmbridge', 'approve', 'signed-fixture']);
+        await assert.rejects(promisify(execFile)('dnf', ['-y', 'rpmbridge', 'approve', 'signed-fixture']), /without -y/);
+        assert.equal(full, 0);
+        await approve();
+        assert.equal(full, 1);
+        assert.equal(sha(readFileSync(saved)), sha(rpm));
+        const approved = readFileSync(approval, 'utf8');
+        assert(approved.includes(sha(rpm)));
+        const query = () => promisify(execFile)('dnf', ['--repo=rpmbridge-signed-fixture', 'repoquery', '--available', pkg]);
+        const result = await query();
+        assert.match(result.stdout, /rpmbridge-fixture-(?:0:)?2-1\.noarch/, result.stderr);
+        writeFileSync(approval, approved.replace('test.rpm', 'different.rpm'));
+        await assert.rejects(mixed(), /rpmbridge approve signed-fixture/);
+        writeFileSync(approval, approved);
+        await mixed();
+        assert.equal(full, 1);
         assert.equal(installed(), '2');
+        assert.equal(readFileSync('/usr/share/rpmbridge-other/version','utf8').trim(), '2');
+        await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge-signed-fixture', 'remove', 'rpmbridge-other']);
+        console.log('Mixed transaction blocked, manually approved and reused exactly one full download');
         await transact('remove');
         rmSync(path);
         rpm = readFileSync(fixture);
@@ -217,6 +331,16 @@ try {
         return promisify(execFile)(prepare, [path, tmp + endpoint, 'refresh', sha(source)]);
     };
     await checkURL('/redirect');
+    await assert.rejects(checkURL('/forbidden'), /HTTP 403 Forbidden/);
+    await assert.rejects(checkURL('/exhausted'), /rate limit/);
+    const retry = tmp + '/exhausted/' + sha(url) + '.retry';
+    assert(statSync(retry).mtimeMs > Date.now() + 500000);
+    const limitedRequests = requests;
+    await assert.rejects(checkURL('/exhausted'), /rate limit/);
+    assert.equal(requests, limitedRequests);
+    utimesSync(retry, 1, 1);
+    await assert.rejects(checkURL('/exhausted'), /rate limit/);
+    assert.equal(requests, limitedRequests + 1);
     await assert.rejects(checkURL('/oversized'), /exceeds 8388608 bytes/);
     await assert.rejects(checkURL('/downgrade'), /protocol|unsupported/i);
     manifestRequests = ranges = 0;
@@ -331,6 +455,13 @@ try {
         const dir = tmp + '/review';
         mkdirSync(dir);
         const worker = (...args) => promisify(execFile)(prepare, [...args, '--target', '45', 'x86_64']);
+        scenario = 'no-digest';
+        const manual = tmp + '/manual';
+        mkdirSync(manual);
+        await worker('--suggest', manual, url + '/a/b', 'forgejo', 'app-*.x86_64.rpm', '', '', '--signed');
+        assert.match(readFileSync(manual + '/source.toml', 'utf8'), /missing_checksum = ['"]manual['"]/);
+        assert.equal(full, 0);
+        scenario = 'valid';
         await worker('--suggest', dir, url + '/a/b', 'forgejo', 'app-*.x86_64.rpm', '', '', '--signed');
         const source = dir + '/source.toml';
         const original = readFileSync(source, 'utf8');
@@ -401,7 +532,7 @@ try {
         await Promise.all([repoQuery(), repoQuery()]);
         await repoQuery('-C');
         writeFileSync(local, profile.replace('$.tag_name', '$.other_tag'));
-        await assert.rejects(repoQuery('-C'), /No cached metadata/);
+        await assert.rejects(repoQuery('-C', '--setopt=skip_if_unavailable=false'), /No cached metadata/);
         writeFileSync(path, preview.stdout);
         await command('check', id);
         const work = '/var/cache/rpmbridge/work/rpmbridge-' + id;
@@ -510,9 +641,24 @@ try {
         assert((await query('--releasever=44', '-C')).stdout.includes(packageName));
         assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest']);
         assert((await query('--releasever=44', '--refresh')).stdout.includes(packageName));
-        await assert.rejects(query('--releasever=45', '-C'), /No cached metadata/);
+        assert.match((await query('--releasever=45', '-C', '--setopt=skip_if_unavailable=true')).stderr,
+                     /Skipping unavailable repository/);
+        await assert.rejects(query('--releasever=45', '-C', '--setopt=skip_if_unavailable=false'), /No cached metadata/);
         assert((await query('--releasever=45')).stdout.includes(packageName));
         assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest', '/fc44/x86_64/manifest', '/fc45/x86_64/manifest']);
+        scenario = 'limited';
+        const limited = await query('--releasever=44', '--refresh', '--setopt=skip_if_unavailable=true');
+        assert(!limited.stdout.includes(packageName));
+        assert.match(limited.stderr, /Skipping unavailable repository/);
+        const beforeRetry = requests;
+        assert((await query('--releasever=44', '-C')).stdout.includes(packageName));
+        const missing = await query('--releasever=46', '--refresh');
+        assert(!missing.stdout.includes(packageName));
+        assert.match(missing.stderr, /Skipping unavailable repository/);
+        await assert.rejects(query('--releasever=44', '--refresh', '--setopt=rpmbridge-' + target + '.skip_if_unavailable=false'));
+        assert.equal(requests, beforeRetry);
+        scenario = 'valid';
+        await command('remove', target);
         const offline = 'outage-' + process.pid;
         const offlinePath = '/etc/rpmbridge/sources.d/' + offline + '.toml';
         writeFileSync(offlinePath, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});
@@ -522,6 +668,11 @@ try {
         const result = await promisify(execFile)('dnf', args, {timeout : 15000});
         assert(result.stderr.includes('Skipping unavailable repository ' + repo));
         assert(result.stdout.includes(packageName));
+        await assert.rejects(promisify(execFile)('dnf', [ '--setopt=skip_if_unavailable=false', ...args ]), /HTTP 503/);
+        const overridden = await promisify(execFile)('dnf', [
+            '--setopt=skip_if_unavailable=false', '--setopt=' + repo + '.skip_if_unavailable=true', ...args ]);
+        assert(overridden.stdout.includes(packageName));
+        assert.match(overridden.stderr, /Skipping unavailable repository/);
         await assert.rejects(
             promisify(execFile)('dnf', [ '--setopt=' + repo + '.skip_if_unavailable=false', ...args ]),
             /HTTP 503/);

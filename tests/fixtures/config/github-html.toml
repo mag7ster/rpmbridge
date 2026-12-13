@@ -1,0 +1,3 @@
+[source]
+provider = "github"
+repository = "a/b"

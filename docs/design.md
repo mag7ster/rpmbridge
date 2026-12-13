@@ -7,12 +7,22 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 - `rpmbridge-core` is a static library without DNF dependencies. Configure with `-DWITH_DNF5=OFF` to build and test the core and worker independently.
 - `src/dnf/commands/` implements the native DNF5 command plugin. Management commands mark the current DNF session in `pre_configure` so broken sources cannot block repairs. They delegate parsing, discovery and RPM inspection to the same worker as the automatic plugin.
 - `src/core/profiles/` loads release mappings from TOML. `src/core/discovery/` suggests source globs. Never enable unsigned RPMs or full downloads automatically.
-- `src/dnf/plugin.cpp` registers repositories in `post_base_setup` so CLI filters work. In `repos_configured`, it starts up to four workers and applies their results on the DNF thread. DNF owns dependency solving, full package downloads, signature checks and transactions.
+- `src/dnf/plugin.cpp` registers repositories in `post_base_setup` so CLI filters work. In `repos_configured`, it starts up to four workers and applies their results on the DNF thread. DNF owns dependency solving, transaction downloads, signature checks and transactions. The `goal_resolved` hook blocks pending packages before downloads and stages verified copies from the [approval cache](configuration.md#manual-checksum-approval).
 - `src/worker/main.cpp` handles worker arguments, exit codes and exceptions. `src/core/prepare.cpp` coordinates one source. Root sessions launch the worker under the rpmbridge system account. Regular users retain their own UID and cache.
 - `src/core/config/config.cpp` validates [TOML v1](configuration.md). Extend discovery and checksum selection independently in `src/core/providers/`. Keep v1 defaults compatible. Introduce a new schema version for incompatible changes.
 - `src/core/net/` enforces HTTPS, timeouts, response limits and Range semantics. `src/core/rpm/` parses headers and writes standard repodata with absolute RPM URLs.
 - `src/core/cache/` owns per-source writer locks, staging and atomic publication. The configuration hash selects the current generation. Release sources additionally require a v2 generation matching the SHA-256 of the effective profile. A profile change requires an online refresh. A fresh generation is reused for an hour. Offline mode requires a cache hit. Each generation includes a SHA-256 for repomd.xml. After upgrading from a version without this checksum, refresh each cache online before using offline mode. Refresh revalidates documents with ETags and reuses headers by SHA-256.
 - Cleanup after publication retains current repodata for offline use. The next refresh or maintenance pass removes interrupted staging directories. See [cache policy](#cache-policy).
+
+## GitHub discovery
+
+Public GitHub sources default to HTML discovery without a token. The worker reads the archive notice and release sections from the same page and checks the corresponding asset fragments. Authenticated requests and host overrides use REST. It derives filenames from download URLs because display labels may differ. The digest control must refer to the displayed label in that same row. Attestations and source archives are separate rows. A missing digest or an unrecognized page layout restarts discovery via REST. Do not retry transport errors by switching endpoints.
+
+The December 2026 comparison covered the first ten releases of 28 public projects. Release order and prerelease flags matched for 280 entries using canonical repository names. Of 36 RPM links in selected fragments, 30 had matching SHA-256 values and six legacy files lacked GitHub digests. These observations describe the sampled pages. They do not guarantee future markup compatibility.
+
+For nine projects within the 8 MiB document limit, one HTML page plus one asset fragment per project transferred 6.97 MB in 24.1 seconds total. One REST page of 30 releases per project transferred 14.03 MB in 15.0 seconds. These were sequential, uncompressed cold requests, excluding size probes, archive checks and RPM headers. Real filters can require more pages. The HTML path saves API quota at a latency cost.
+
+The nine projects were Bitwarden Clients, Stream Tube Desktop, yamusic-rs, spotifast, LocalSend, GitHub CLI, RustDesk, Fastfetch and FreeTube. FreeTube required prereleases. The VSCodium REST response exceeded 8 MiB, so it was excluded from this timing comparison. In separate processes reading the saved responses with an exact tag filter, median discovery time was 23 ms for HTML and 66 ms for REST. Median peak RSS was 27.6 MiB and 23.7 MiB respectively. These are single-run measurements, excluding network time and DNF startup.
 
 ## Worker privileges
 
@@ -71,7 +81,7 @@ The system cache and each user cache have separate budgets. Each source has a so
 
 ## Extended container tests
 
-Use a disposable Fedora container with the installed plugins, worker, and system account. The signed test imports a temporary public key into the container RPM database and installs and removes a fixture. Use a fresh key for each run. Install rpm-build, rpm-sign and gnupg2 for fixture creation.
+Use a disposable Fedora container with the installed plugins, worker, and system account. The signed test imports a temporary public key into the container RPM database and installs and removes two fixtures. Use a fresh key for each run. Install rpm-build, rpm-sign and gnupg2 for fixture creation.
 
 ```sh
 tests/signed-fixtures.sh /tmp/test-rpms

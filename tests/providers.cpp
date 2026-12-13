@@ -32,6 +32,12 @@ protected:
         return replies.at(url);
     };
 
+    static toml::table github_api() {
+        auto source = from_url("https://github.com/a/b", "");
+        source.insert("github_html", false);
+        return source;
+    }
+
     static string fixture(const string& path) {
         ifstream file("tests/fixtures/" + path);
         if (!file) {
@@ -49,6 +55,95 @@ protected:
         EXPECT_EQ(assets.front().size, size);
     }
 };
+
+TEST_F(Discovery, GithubHtmlKeepsEachDigestWithItsOwnAsset) {
+    auto cfg = config("github-html");
+    validate(cfg);
+    const string web = "https://github.com/a/b/releases";
+    replies[web] = fixture("api/github-releases.html");
+    replies[web + "/expanded_assets/v1"] = fixture("api/github-assets.html");
+    Diagnostics report;
+    auto assets = discover(cfg, read, &report);
+    ASSERT_EQ(assets.size(), 2u);
+    EXPECT_EQ(assets.front().digest, string(64, 'b'));
+    EXPECT_EQ(assets.back().digest, sha256);
+    EXPECT_EQ(assets.back().size, 777u);
+    EXPECT_EQ(assets.back().url, web + "/download/v1/app.rpm");
+    EXPECT_TRUE(report.project.empty());
+    EXPECT_FALSE(report.html_archived);
+    replies[web] = fixture("api/github-archive.html") + replies[web];
+    discover(cfg, read, &report);
+    EXPECT_TRUE(report.html_archived);
+    auto& source = *cfg["source"].as_table();
+    source.insert("include_prereleases", true);
+    source.insert("asset", "app*.rpm");
+    replies[web + "/expanded_assets/v2"] = expand(fixture("api/github-assets.html"), "/v1/", "/v2/");
+    assets = discover(cfg, read);
+    ASSERT_EQ(assets.size(), 1u);
+    EXPECT_EQ(assets.front().tag, "v2");
+}
+
+TEST_F(Discovery, GithubHtmlChecksEachTagPathComponent) {
+    const string web = "https://github.com/a/b/releases";
+    auto cfg = config("github-html");
+    auto page = fixture("api/github-releases.html");
+    replies[web] = expand(page, "v1", "desktop/v1");
+    replies[web + "/expanded_assets/desktop/v1"] =
+        expand(fixture("api/github-assets.html"), "v1", "desktop/v1");
+    auto assets = discover(cfg, read);
+    ASSERT_EQ(assets.size(), 2u);
+    EXPECT_EQ(assets.back().tag, "desktop/v1");
+    replies[web] = expand(page, "v1", "desktop/../v1");
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/releases.json");
+    expectPackage(cfg);
+}
+
+TEST_F(Discovery, GithubHtmlRestartsFromRestWhenMarkupIsAmbiguous) {
+    const string web = "https://github.com/a/b/releases";
+    const string api = "https://api.github.com/repos/a/b/releases?per_page=30&page=1";
+    auto cfg = config("github-html");
+    replies[api] = fixture("api/releases.json");
+    auto page = fixture("api/github-releases.html");
+    replies[web] = page;
+    auto fragment = fixture("api/github-assets.html");
+    for (const auto& bad :
+         {expand(fragment, "for app.rpm", "for other.rpm"), expand(fragment, "/a/b/", "/elsewhere/b/"),
+          expand(fragment, "sha256:", "md5:"), expand(fragment, "/download/v1/", "/download/v3/")}) {
+        replies[web + "/expanded_assets/v1"] = bad;
+        expectPackage(cfg);
+    }
+    replies[web + "/expanded_assets/v1"] = fragment;
+    replies[web] = expand(page, "Label Label--warning", "NewBadge");
+    expectPackage(cfg);
+    replies[web] = expand(page, "Pre-release", "Preview");
+    expectPackage(cfg);
+    replies[web] = expand(page, "/expanded_assets/v1", "/expanded_assets/v3");
+    expectPackage(cfg);
+    replies[web] = page;
+    cfg["source"].as_table()->insert("tag", "missing");
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=2"] = "[]";
+    EXPECT_TRUE(discover(cfg, read).empty());
+}
+
+TEST_F(Discovery, GithubHtmlKeepsNetworkErrorsAndPublicationAgeSeparate) {
+    auto cfg = config("github-html");
+    EXPECT_THROW(discover(cfg,
+                          [](const string& url) -> string {
+                              EXPECT_EQ(url, "https://github.com/a/b/releases");
+                              throw SourceUnavailable("HTTP 429");
+                          }),
+                 SourceUnavailable);
+    cfg.insert("trust", toml::table{{"min_release_age", "1h"}});
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = "[]";
+    EXPECT_TRUE(discover(cfg, read).empty());
+    cfg["source"].as_table()->insert("host", "https://example.org");
+    EXPECT_NO_THROW(validate(cfg));
+    cfg["source"].as_table()->insert("github_html", true);
+    EXPECT_THROW(validate(cfg), runtime_error);
+    cfg["source"].as_table()->erase("host");
+    cfg["source"].as_table()->insert_or_assign("github_html", "yes");
+    EXPECT_THROW(validate(cfg), runtime_error);
+}
 
 TEST_F(Discovery, HtmlSelectsPackageAndMatchingManifestEntry) {
     replies[base + "index"] = fixture("api/index.html");
@@ -84,7 +179,7 @@ TEST_F(Discovery, JsonReadsSizeAndDigest) {
 
 TEST_F(Discovery, GitHubUsesPublicApi) {
     replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/releases.json");
-    expectPackage(toml::table{{"source", from_url("https://github.com/a/b", "")}});
+    expectPackage(toml::table{{"source", github_api()}});
 }
 
 TEST_F(Discovery, ForgejoUsesCustomHost) {
@@ -113,7 +208,7 @@ TEST_F(Discovery, SelfHostedGitLabEncodesSubgroups) {
 }
 
 TEST_F(Discovery, SmallerReleasePagesKeepTheOffset) {
-    auto source = from_url("https://github.com/a/b", "");
+    auto source = github_api();
     source.insert("tag", "v1");
     int calls = 0;
     Document pages = [&](const std::string& url) {
@@ -139,21 +234,21 @@ TEST_F(Discovery, ArchitectureAliasesAndNoarch) {
         auto body = fixture("api/architectures.json");
         body.replace(body.find("x86_64"), 6, alias);
         replies[url] = body;
-        toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+        toml::table cfg{{"source", github_api()}};
         EXPECT_EQ(suggest(cfg, read, "x86_64").url, "https://example.org/app.rpm");
     }
     auto body = fixture("api/architectures.json");
     body.replace(body.find("aarch64"), 7, "arm64");
     body.insert(body.find("\"name\": \"app-1.0-1.arm64"), "\"digest\":\"" + sha256 + "\",");
     replies[url] = body;
-    toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+    toml::table cfg{{"source", github_api()}};
     EXPECT_EQ(suggest(cfg, read, "aarch64").url, "https://example.org/arm.rpm");
 }
 
 TEST_F(Discovery, SuggestedGlobsSelectOnlyNativeArchitecture) {
     replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] =
         fixture("api/architectures.json");
-    toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+    toml::table cfg{{"source", github_api()}};
     suggest(cfg, read, "x86_64");
     EXPECT_EQ(cfg["source"]["asset"].value_or(string{}), "app-*.x86_64.rpm");
     EXPECT_EQ(cfg["source"]["tag"].value_or(string{}), "v*");
@@ -166,7 +261,7 @@ TEST_F(Discovery, SuggestedGlobsSelectOnlyNativeArchitecture) {
 class ReleaseChecksums : public Discovery {
 protected:
     const string api = "https://api.github.com/repos/a/b/releases?per_page=30&page=1";
-    toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+    toml::table cfg{{"source", github_api()}};
 
     void SetUp() override {
         Discovery::SetUp();
@@ -205,7 +300,7 @@ TEST_F(ReleaseChecksums, ExplicitFileOverridesDiscovery) {
 
 TEST_F(Discovery, ReportsSkippedReleaseWithoutChangingSelection) {
     replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/diagnostics.json");
-    auto source = from_url("https://github.com/a/b", "");
+    auto source = github_api();
     source.insert("tag", "v*");
     source.insert("asset", "app.rpm");
     Diagnostics report;
@@ -224,7 +319,7 @@ TEST_F(Discovery, ReportsSkippedReleaseWithoutChangingSelection) {
 
 TEST_F(Discovery, IncludesPrereleasesOnlyOnRequestAndAlwaysSkipsDrafts) {
     replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/diagnostics.json");
-    auto source = from_url("https://github.com/a/b", "");
+    auto source = github_api();
     source.insert("tag", "v*");
     for (bool enabled : {false, true}) {
         source.insert_or_assign("include_prereleases", enabled);
@@ -242,6 +337,7 @@ TEST_F(Discovery, IncludesPrereleasesOnlyOnRequestAndAlwaysSkipsDrafts) {
     source.insert_or_assign("include_prereleases", "true");
     EXPECT_THROW(validate(toml::table{{"source", source}}), runtime_error);
     source.insert_or_assign("include_prereleases", true);
+    source.erase("github_html");
     source.insert_or_assign("provider", "gitlab");
     EXPECT_THROW(validate(toml::table{{"source", source}}), runtime_error);
 }
@@ -326,7 +422,7 @@ TEST_F(Discovery, KeepsChannelAndMatchesDatedAssets) {
 }
 
 TEST_F(Discovery, ValidatesPackageConstraint) {
-    auto source = from_url("https://github.com/a/b", "");
+    auto source = github_api();
     source.insert("package", "my-app.x");
     EXPECT_NO_THROW(validate(toml::table{{"source", source}}));
     source.insert_or_assign("package", "app*");

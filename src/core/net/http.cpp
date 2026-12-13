@@ -2,11 +2,59 @@
 
 #include <charconv>
 #include <curl/curl.h>
+#include <format>
 #include <memory>
+#include <re2/re2.h>
 
 namespace rpmbridge::core {
 
+RateLimited::RateLimited(std::chrono::sys_seconds until)
+    : SourceUnavailable(std::format("HTTP rate limit, retry after {:%F %T} UTC", until)), retry(until) {
+}
+
 namespace {
+using namespace std::chrono_literals;
+
+std::string_view response_header(CURL* handle, const char* name) {
+    curl_header* h = nullptr;
+    if (curl_easy_header(handle, name, 0, CURLH_HEADER, -1, &h) == CURLHE_OK && h->amount == 1) {
+        return h->value;
+    }
+    return {};
+}
+
+void check_limit(CURL* handle, long status) {
+    auto delay = response_header(handle, "Retry-After");
+    bool exhausted = response_header(handle, "X-RateLimit-Remaining") == "0";
+    if (status != 429 && !(status == 403 && (exhausted || !delay.empty()))) {
+        return;
+    }
+    auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    auto seconds = [](std::string_view value) {
+        int64_t number = 0;
+        if (!value.empty()) {
+            const auto* end = value.data() + value.size();
+            auto parsed = std::from_chars(value.data(), end, number);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && number > 0) {
+                return std::chrono::seconds(number);
+            }
+        }
+        return 0s;
+    };
+    auto wait = seconds(delay);
+    if (!delay.empty() && wait == 0s) {
+        auto date = curl_getdate(delay.data(), nullptr);
+        if (date > 0) {
+            wait = std::chrono::seconds(date) - now.time_since_epoch();
+        }
+    }
+    if (exhausted) {
+        wait = std::max(wait, seconds(response_header(handle, "X-RateLimit-Reset")) - now.time_since_epoch());
+    }
+    // Do not let a remote server disable a source indefinitely.
+    throw RateLimited(now + std::min(wait > 0s ? wait : 60s, 86400s));
+}
+
 struct Response {
     CURL* handle;
     size_t limit;
@@ -43,7 +91,7 @@ size_t consume(char* data, size_t size, size_t n, void* arg) noexcept {
 
 std::string request(const std::string& url, size_t limit, std::string range, uint64_t total,
                     std::ostream* out, Asset* asset, const std::string& header,
-                    HttpDocument* document = nullptr) {
+                    HttpDocument* document = nullptr, const std::string& token = {}) {
     check(url.starts_with("https://") && url.find_first_of(" \r\n\t") == std::string::npos &&
               url.find('\0') == std::string::npos,
           "Expected HTTPS URL");
@@ -63,7 +111,13 @@ std::string request(const std::string& url, size_t limit, std::string range, uin
     }
     set(CURLOPT_URL, url.c_str());
     set(CURLOPT_USERAGENT, "rpmbridge/" RPMBRIDGE_VERSION);
-    set(CURLOPT_FOLLOWLOCATION, 1L);
+    if (!token.empty()) {
+        check(document && github_endpoint(url), "Refusing credentials outside the GitHub release API");
+        set(CURLOPT_HTTPAUTH, static_cast<long>(CURLAUTH_BEARER));
+        set(CURLOPT_XOAUTH2_BEARER, token.c_str());
+    } else {
+        set(CURLOPT_FOLLOWLOCATION, 1L);
+    }
     set(CURLOPT_MAXREDIRS, 6L);
     set(CURLOPT_PROTOCOLS_STR, "https");
     set(CURLOPT_REDIR_PROTOCOLS_STR, "https");
@@ -81,11 +135,21 @@ std::string request(const std::string& url, size_t limit, std::string range, uin
     auto code = curl_easy_perform(c.get());
     long status = 0;
     curl_easy_getinfo(c.get(), CURLINFO_RESPONSE_CODE, &status);
+    if (!token.empty() && (status == 401 || (status >= 300 && status < 400 && status != 304))) {
+        throw SourceUnavailable(
+            "GitHub authorization failed or repository moved. Check github.token and source.repository");
+    }
+    if (status == 403 || status == 429) {
+        check_limit(c.get(), status);
+        throw SourceUnavailable("HTTP 403 Forbidden");
+    }
+    if (document && (status == 404 || status == 410)) {
+        throw DocumentMissing("HTTP " + std::to_string(status));
+    }
     if ((status >= 500 && !(asset && range.empty() && status == 501)) || status == 404 || status == 410 ||
-        status == 408 || status == 429 || code == CURLE_COULDNT_RESOLVE_HOST ||
-        code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_CONNECT ||
-        code == CURLE_OPERATION_TIMEDOUT || code == CURLE_RECV_ERROR || code == CURLE_SEND_ERROR ||
-        code == CURLE_GOT_NOTHING) {
+        status == 408 || code == CURLE_COULDNT_RESOLVE_HOST || code == CURLE_COULDNT_RESOLVE_PROXY ||
+        code == CURLE_COULDNT_CONNECT || code == CURLE_OPERATION_TIMEDOUT || code == CURLE_RECV_ERROR ||
+        code == CURLE_SEND_ERROR || code == CURLE_GOT_NOTHING) {
         throw SourceUnavailable(status >= 400 ? "HTTP " + std::to_string(status)
                                               : std::string(curl_easy_strerror(code)));
     }
@@ -170,8 +234,15 @@ void probe(Asset& asset, const std::string& header) {
     }
 }
 
-HttpDocument revalidate(const std::string& url, HttpDocument previous) {
-    previous.body = request(url, document_limit, "", 0, nullptr, nullptr, "", &previous);
+bool github_endpoint(const std::string& url) {
+    static const RE2 api(
+        R"(https://api[.]github[.]com/repos/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+(/releases[?]per_page=(10|30)&page=[0-9]+)?)");
+    return !url.contains("/../") && !url.contains("/./") && !url.ends_with("/..") && !url.ends_with("/.") &&
+           RE2::FullMatch(url, api);
+}
+
+HttpDocument revalidate(const std::string& url, HttpDocument previous, const std::string& token) {
+    previous.body = request(url, document_limit, "", 0, nullptr, nullptr, "", &previous, token);
     return previous;
 }
 

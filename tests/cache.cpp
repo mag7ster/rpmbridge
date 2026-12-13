@@ -1,10 +1,23 @@
 #include "cache/cache.h"
 
 #include "metadata.h"
+#include "net/http.h"
 
 #include <gtest/gtest.h>
 
 namespace rpmbridge::core {
+TEST(GithubAuth, RestrictsCredentialsToReleaseApi) {
+    EXPECT_TRUE(github_endpoint("https://api.github.com/repos/a/b"));
+    EXPECT_TRUE(github_endpoint("https://api.github.com/repos/a/b/releases?per_page=30&page=1"));
+    for (auto url :
+         {"https://api.github.com.evil.example/repos/a/b", "https://api.github.com@evil.example/repos/a/b",
+          "https://api.github.com/repos/../b", "https://api.github.com/repos/a/b/contents",
+          "https://github.com/a/b/releases/download/v1/test.rpm",
+          "https://api.github.com/repos/a/b?redirect=1"}) {
+        EXPECT_FALSE(github_endpoint(url)) << url;
+    }
+}
+
 TEST(CacheIO, PropagatesDiskFull) {
     EXPECT_THROW(writefile("/dev/full", "metadata"), std::ios_base::failure);
 }

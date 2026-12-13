@@ -1,12 +1,22 @@
 #pragma once
 #include "common.h"
 
+#include <chrono>
 #include <ostream>
 
 namespace rpmbridge::core {
 
 struct SourceUnavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
+};
+
+struct RateLimited : SourceUnavailable {
+    explicit RateLimited(std::chrono::sys_seconds retry);
+    std::chrono::sys_seconds retry;
+};
+
+struct DocumentMissing : SourceUnavailable {
+    using SourceUnavailable::SourceUnavailable;
 };
 
 struct DocumentTooLarge : SourceUnavailable {
@@ -26,6 +36,7 @@ struct HttpDocument {
     std::string etag, body;
 };
 
-HttpDocument revalidate(const std::string& url, HttpDocument previous);
+bool github_endpoint(const std::string& url);
+HttpDocument revalidate(const std::string& url, HttpDocument previous, const std::string& token = {});
 
 } // namespace rpmbridge::core

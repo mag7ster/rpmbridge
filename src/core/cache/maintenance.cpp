@@ -114,8 +114,9 @@ Inventory scan(const fs::path& root, const fs::path& current) {
         }
         auto used = file.last_write_time();
         auto age = now - used;
-        if (path.extension() == ".status" && age > 7 * 24h &&
-            !fs::exists(root / (path.stem().string() + ".current"))) {
+        if ((path.extension() == ".retry" && age > 0s) ||
+            (path.extension() == ".status" && age > 7 * 24h &&
+             !fs::exists(root / (path.stem().string() + ".current")))) {
             fs::remove(path);
             continue;
         }
@@ -180,7 +181,8 @@ void maintain(const fs::path& parent, uintmax_t budget, const fs::path& sources)
                 for (const auto& item : fs::directory_iterator(root)) {
                     auto name = item.path().filename().string();
                     if (name.starts_with("repo-") || name.starts_with("tmp-") || name.ends_with(".header") ||
-                        name.ends_with(".http") || name.ends_with(".current") || name.ends_with(".status")) {
+                        name.ends_with(".retry") || name.ends_with(".http") || name.ends_with(".current") ||
+                        name.ends_with(".status")) {
                         fs::remove_all(item.path());
                     }
                 }

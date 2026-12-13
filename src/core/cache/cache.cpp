@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <sys/stat.h>
 #include <zlib.h>
@@ -96,11 +97,15 @@ bool Cache::begin(PrepareMode mode, std::string_view profile) {
     if (timestamp && fs::is_symlink(current) &&
         fs::read_symlink(current).filename().string().starts_with(prefix) &&
         (mode == PrepareMode::offline ||
-         (mode == PrepareMode::normal && std::chrono::system_clock::now() - *timestamp < 1h)) &&
-        complete(current)) {
-        return false;
+         (mode == PrepareMode::normal && std::chrono::system_clock::now() - *timestamp < 1h))) {
+        if (complete(current)) {
+            return false;
+        }
+        check(mode != PrepareMode::offline, "No cached metadata, damaged snapshot, run dnf makecache");
     }
-    check(mode != PrepareMode::offline, "No cached metadata, run dnf makecache");
+    if (mode == PrepareMode::offline) {
+        throw SourceUnavailable("No cached metadata, run dnf makecache");
+    }
     for (const auto& entry : fs::directory_iterator(root)) {
         if (entry.path().filename().string().starts_with("tmp-")) {
             fs::remove_all(entry.path());
@@ -158,7 +163,8 @@ void store_document(const fs::path& path, const HttpDocument& doc) {
 } // namespace
 
 std::string Cache::document(const std::string& url, std::chrono::seconds lifetime) const {
-    const auto name = sha(url) + ".http";
+    bool authenticated = !github_token.empty() && github_endpoint(url);
+    const auto name = sha(authenticated ? "authenticated:" + url : url) + ".http";
     const auto path = root / name;
     HttpDocument old;
     if (fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path) <= document_limit + 65536) {
@@ -168,7 +174,32 @@ std::string Cache::document(const std::string& url, std::chrono::seconds lifetim
             return old.body;
         }
     }
-    auto response = revalidate(url, std::move(old));
+    // Per-source writers already hold the lock. Keep cooldowns outside failed staging generations.
+    const auto origin = url.substr(0, url.find_first_of("/?#", 8));
+    const auto marker = sha(authenticated ? "authenticated:" + origin : origin) + ".retry";
+    auto retry = root / marker;
+    if (fs::is_regular_file(fs::symlink_status(retry))) {
+        auto until = modified(retry);
+        if (until && *until > std::chrono::system_clock::now()) {
+            throw RateLimited(*until);
+        }
+        fs::remove(retry);
+    }
+    if (!authenticated && !warned_about_quota && github_endpoint(url)) {
+        warned_about_quota = true;
+        std::cerr << "Warning: using the anonymous GitHub REST API for " << url
+                  << ". Requests count against the shared IP rate limit.\n";
+    }
+    HttpDocument response;
+    try {
+        response = revalidate(url, std::move(old), authenticated ? github_token : std::string{});
+    } catch (const RateLimited& limit) {
+        const auto temp = workdir() / marker;
+        writefile(temp, "");
+        fs::last_write_time(temp, fs::file_time_type::clock::from_sys(limit.retry));
+        fs::rename(temp, retry);
+        throw;
+    }
     if (lifetime > 0s || !response.etag.empty()) {
         store_document(workdir() / name, response);
     } else {
