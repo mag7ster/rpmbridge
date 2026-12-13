@@ -1,0 +1,7 @@
+[source]
+provider="direct"
+url="https://mirror.yandex.ru/fedora/linux/releases/45/Everything/x86_64/os/Packages/a/adns-1.6.1-7.fc45.x86_64.rpm"
+[checksum]
+provider="config"
+length=77523
+sha256="12461b1570a9092dd505a461750a7f4d7ec549e98dd1775256153ce96a482d29"

@@ -1,0 +1,7 @@
+[source]
+provider="direct"
+url="https://github.com/bitwarden/clients/releases/download/desktop-v2026.11.1/bit-Bitwarden-2026.11.1-x86_64.rpm"
+[checksum]
+provider="config"
+length=108876769
+sha256="930bc94d766e8c8bc9457b8a457128b2587fb49cdabe0240ee58513f64c8e1d0"

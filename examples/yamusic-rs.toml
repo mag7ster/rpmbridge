@@ -1,0 +1,8 @@
+[source]
+provider = "github"
+repository = "SpolzerMod/yamusic-rs"
+tag = "v*"
+asset = "yamusic-rs-*.x86_64.rpm"
+
+[metadata]
+allow_full_download = false

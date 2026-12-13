@@ -1,0 +1,8 @@
+[source]
+provider = "github"
+repository = "crmne/spotifast"
+tag = "v*"
+asset = "spotifast-*.x86_64.rpm"
+
+[metadata]
+allow_full_download = false

@@ -1,0 +1,8 @@
+[source]
+provider = "gitlab"
+repository = "gitlab-org/cli"
+asset = "*_linux_amd64.rpm"
+
+[checksum]
+provider = "file"
+checksum_url = "checksums%2Etxt"

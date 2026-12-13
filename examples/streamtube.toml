@@ -1,0 +1,8 @@
+[source]
+provider = "github"
+repository = "Avaneesh-Inamdar/Stream-Tube-Desktop"
+tag = "v*"
+asset = "streamtube-*.x86_64.rpm"
+
+[metadata]
+allow_full_download = false
