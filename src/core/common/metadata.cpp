@@ -16,10 +16,24 @@ std::array<std::string, 3> metadata_files(std::string_view index) {
     if (index.size() > 1024 * 1024) {
         return {};
     }
-    std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> doc(
-        xmlReadMemory(index.data(), static_cast<int>(index.size()), nullptr, nullptr,
-                      XML_PARSE_NO_XXE | XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING),
-        xmlFreeDoc);
+    std::unique_ptr<xmlParserCtxt, decltype(&xmlFreeParserCtxt)> parser(xmlNewParserCtxt(),
+                                                                        xmlFreeParserCtxt);
+    if (!parser) {
+        return {};
+    }
+    int options = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING;
+#if LIBXML_VERSION >= 21300
+    options |= XML_PARSE_NO_XXE;
+#else
+    // Fedora 44 lacks XML_PARSE_NO_XXE. Stop at DOCTYPE before parsing any entity declarations.
+    parser->sax->internalSubset = [](void* ctx, const xmlChar*, const xmlChar*, const xmlChar*) {
+        xmlStopParser(static_cast<xmlParserCtxt*>(ctx));
+    };
+#endif
+    std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> doc(xmlCtxtReadMemory(parser.get(), index.data(),
+                                                                         static_cast<int>(index.size()),
+                                                                         nullptr, nullptr, options),
+                                                       xmlFreeDoc);
     if (!doc || doc->intSubset || doc->extSubset) {
         return {};
     }

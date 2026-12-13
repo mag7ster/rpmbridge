@@ -16,6 +16,17 @@ TEST(CacheIO, RejectsSubstringOnlyIndex) {
     EXPECT_TRUE(metadata_files(index).front().empty());
 }
 
+TEST(CacheIO, RejectsDoctypeInValidIndex) {
+    std::string index = "<repomd>";
+    for (std::string type : {"primary", "filelists", "other"}) {
+        index += "<data type='" + type + "'><location href='repodata/" + std::string(64, 'a') + "-" + type +
+                 ".xml.gz'/></data>";
+    }
+    index += "</repomd>";
+    ASSERT_FALSE(metadata_files(index).front().empty());
+    EXPECT_TRUE(metadata_files("<!DOCTYPE repomd SYSTEM 'file:///nonexistent'>" + index).front().empty());
+}
+
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 

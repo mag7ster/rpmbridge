@@ -16,7 +16,7 @@ add_library(rpmbridge-core STATIC src/core/prepare.cpp src/core/cache/cache.cpp 
 install(TARGETS prepare DESTINATION libexec/rpmbridge)
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
-pkg_check_modules(XML REQUIRED IMPORTED_TARGET libxml-2.0>=2.13)
+pkg_check_modules(XML REQUIRED IMPORTED_TARGET libxml-2.0>=2.12)
 add_library(rpmbridge-index STATIC src/core/common/metadata.cpp)
 set_target_properties(rpmbridge-index PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(rpmbridge-index PRIVATE PkgConfig::XML)
