@@ -19,7 +19,7 @@ Pull requests and pushes to main build on native x86_64 and aarch64 runners.
 The Fedora 44 build containers run [Ansible](../packaging/ci.yml) and install
 BuildRequires from the spec. The RPM check phase runs offline CTest.
 
-To publish, push a tag matching the CMake version (for example, `v0.2.1`).
+To publish, push a tag matching the CMake version (for example, `v0.2.2`).
 The [workflow](../.github/workflows/rpm.yml) publishes both unsigned binary
 RPMs together after both builds and smoke tests pass.
 CI omits the distribution suffix and tests the same RPM in fresh Fedora 44

@@ -44,6 +44,12 @@ Native libdnf5 plugin for TOML-defined HTTPS sources with local RPM metadata.
 %{_libexecdir}/rpmbridge
 
 %changelog
+* Mon Dec 14 2026 rpmbridge <build@localhost> - 0.2.2-1
+- Discover GitHub release assets through HTML pages.
+- Respect DNF skip_if_unavailable policy.
+- Support explicit approval of RPM checksums before download.
+
+%changelog
 * Sun Dec 13 2026 rpmbridge <build@localhost> - 0.2.1-1
 - Build one release RPM per architecture for Fedora 44 and 45.
 
