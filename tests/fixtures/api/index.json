@@ -1,0 +1,9 @@
+{
+  "files": [
+    {
+      "link": "app.rpm",
+      "bytes": 999,
+      "sum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ]
+}

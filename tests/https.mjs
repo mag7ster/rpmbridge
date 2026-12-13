@@ -1,10 +1,20 @@
 // Run in a disposable Fedora container. Pass an RPM fixture and the prepare executable.
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync, utimesSync, mkdirSync, copyFileSync } from 'node:fs';
-import { createServer } from 'node:https';
-import { promisify } from 'node:util';
+import {execFile, execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {
+    existsSync,
+    mkdtempSync,
+    readFileSync,
+    readlinkSync,
+    rmSync,
+    writeFileSync,
+    utimesSync,
+    mkdirSync,
+    copyFileSync
+} from 'node:fs';
+import {createServer} from 'node:https';
+import {promisify} from 'node:util';
 
 assert(existsSync('/run/.containerenv'), 'Use a disposable Podman container');
 const [fixture, prepare] = process.argv.slice(2);
@@ -18,127 +28,161 @@ let url, server;
 const waiting = [];
 const files = [];
 try {
-    execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
-        '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1',
-        '-keyout',tmp+'/key','-out',tmp+'/cert'], {stdio:'ignore'});
-    copyFileSync(tmp+'/cert', anchor);
-    execFileSync('update-ca-trust', ['extract']);
-    server = createServer({cert:readFileSync(anchor),key:readFileSync(tmp+'/key')}, (req,res) => {
-        if(req.url.startsWith('/parallel-')) {
+    execFileSync('openssl',
+                 [
+                     'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+                     '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', tmp + '/key', '-out', tmp + '/cert'
+                 ],
+                 {stdio : 'ignore'});
+    copyFileSync(tmp + '/cert', anchor);
+    execFileSync('update-ca-trust', [ 'extract' ]);
+    server = createServer({cert : readFileSync(anchor), key : readFileSync(tmp + '/key')}, (req, res) => {
+        if (req.url.startsWith('/parallel-')) {
             waiting.push(res);
-            if(waiting.length===2) for(const reply of waiting)
-                reply.end(JSON.stringify([{link:'/test.rpm',digest:sha(rpm),size:rpm.length}]));
+            if (waiting.length === 2)
+                for (const reply of waiting)
+                    reply.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
             return;
         }
-        if(req.url.startsWith('/api/v1/repos/a/b/releases?')){
-            const assets=['app','extra'].map(name=>({name:name+'-1.0.x86_64.rpm',
-                browser_download_url:url+'/test.rpm',digest:'sha256:'+sha(rpm),size:rpm.length}));
-            return res.end(JSON.stringify([{tag_name:'desktop-v1.0',assets}]));
+        if (req.url.startsWith('/api/v1/repos/a/b/releases?')) {
+            const assets =
+                [ 'app', 'extra' ].map(name => ({
+                                           name : name + '-1.0.x86_64.rpm',
+                                           browser_download_url : url + '/test.rpm',
+                                           digest : scenario === 'missing' ? undefined : 'sha256:' + sha(rpm),
+                                           size : rpm.length
+                                       }));
+            return res.end(JSON.stringify([ {tag_name : 'desktop-v1.0', assets} ]));
         }
-        if(req.url === '/manifest') {
+        if (req.url === '/manifest') {
             manifestRequests++;
-            if(scenario === 'valid' && req.headers['if-none-match'] === '"release"') {
+            if (scenario === 'valid' && req.headers['if-none-match'] === '"release"') {
                 conditional++;
                 return res.writeHead(304).end();
             }
             const digest = scenario === 'valid' ? sha(rpm) : sha(scenario);
-            return res.writeHead(200,{ETag:'"'+(scenario==='valid'?'release':scenario)+'"'}).end(
-                JSON.stringify([{link:'/test.rpm',digest,size:rpm.length}]));
+            return res.writeHead(200, {ETag : '"' + (scenario === 'valid' ? 'release' : scenario) + '"'})
+                .end(JSON.stringify([ {link : '/test.rpm', digest, size : rpm.length} ]));
         }
-        assert.equal(req.url,'/test.rpm');
-        if(!req.headers.range) {
+        assert.equal(req.url, '/test.rpm');
+        if (!req.headers.range) {
             full++;
             return res.writeHead(200).end(rpm);
         }
         ranges++;
-        const [,start,end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range).map(Number);
-        assert(end < rpm.length-1);
-        if(scenario==='ignored')return res.writeHead(200).end(rpm);
-        const total = scenario==='changed' ? rpm.length+1 : rpm.length;
-        res.writeHead(206,{'Content-Range':'bytes '+start+'-'+end+'/'+total});
-        if(scenario==='disconnect')return res.destroy();
-        if(scenario==='bad-magic')return res.end(Buffer.alloc(end-start+1));
-        res.end(rpm.subarray(start,scenario==='short'?end:end+1));
+        const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range).map(Number);
+        assert(end < rpm.length - 1);
+        if (scenario === 'ignored')
+            return res.writeHead(200).end(rpm);
+        const total = scenario === 'changed' ? rpm.length + 1 : rpm.length;
+        res.writeHead(206, {'Content-Range' : 'bytes ' + start + '-' + end + '/' + total});
+        if (scenario === 'disconnect')
+            return res.destroy();
+        if (scenario === 'bad-magic')
+            return res.end(Buffer.alloc(end - start + 1));
+        res.end(rpm.subarray(start, scenario === 'short' ? end : end + 1));
     });
-    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    url = 'https://127.0.0.1:'+server.address().port;
-    const cfg = `[source]
-provider="json"
-url="${url}/manifest"
-items="$[*]"
-link="$.link"
-digest="$.digest"
-size_path="$.size"
-`;
-    const key=sha(cfg), link=cache+'/'+key+'.current';
-    writeFileSync(tmp+'/source.toml',cfg);
-    const run = mode=>promisify(execFile)(prepare,[tmp+'/source.toml',cache,mode,key],{timeout:15000});
-    await Promise.all([run('normal'),run('normal')]);
-    assert.equal(manifestRequests,1);
-    assert.equal(ranges,3);
-    const generation=readlinkSync(link);
-    const retired=cache+'/repo-retired';
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    url = 'https://127.0.0.1:' + server.address().port;
+    const cfg = readFileSync(new URL("./fixtures/config/https.toml", import.meta.url), "utf8")
+                    .replace("{origin}", url);
+    const key = sha(cfg), link = cache + '/' + key + '.current';
+    writeFileSync(tmp + '/source.toml', cfg);
+    const run = mode =>
+        promisify(execFile)(prepare, [ tmp + '/source.toml', cache, mode, key ], {timeout : 15000});
+    await Promise.all([ run('normal'), run('normal') ]);
+    assert.equal(manifestRequests, 1);
+    assert.equal(ranges, 3);
+    const generation = readlinkSync(link);
+    const retired = cache + '/repo-retired';
     mkdirSync(retired);
-    utimesSync(retired,1,1);
-    utimesSync(generation,1,1);
+    utimesSync(retired, 1, 1);
+    utimesSync(generation, 1, 1);
     await run('refresh');
-    assert.equal(conditional,1);
-    assert.equal(ranges,3);
+    assert.equal(conditional, 1);
+    assert.equal(ranges, 3);
     assert(!existsSync(retired));
-    assert(existsSync(generation+'/repodata/repomd.xml'));
-    for(scenario of ['ignored','changed','short','disconnect','bad-magic']) {
+    assert(existsSync(generation + '/repodata/repomd.xml'));
+    for (scenario of ['ignored', 'changed', 'short', 'disconnect', 'bad-magic']) {
         await assert.rejects(run('refresh'));
-        assert.equal(readlinkSync(link),generation);
-        const before=manifestRequests;
+        assert.equal(readlinkSync(link), generation);
+        const before = manifestRequests;
         await run('offline');
-        assert.equal(manifestRequests,before);
+        assert.equal(manifestRequests, before);
     }
-    scenario='valid';
+    scenario = 'valid';
     await run('refresh');
-    assert.equal(conditional,2);
-    assert.equal(full,0);
-    if(process.argv.includes('--dnf')){
-        const command=(...args)=>promisify(execFile)('dnf',['-y','rpmbridge',...args],{timeout:15000});
-        const add=['add',url+'/a/b','--provider=forgejo'];
-        await assert.rejects(command(...add,'--dry-run'),/Multiple RPMs/);
+    assert.equal(conditional, 2);
+    assert.equal(full, 0);
+    if (process.argv.includes('--dnf')) {
+        const command = (...args) =>
+            promisify(execFile)('dnf', [ '-y', 'rpmbridge', ...args ], {timeout : 15000});
+        const add = [ 'add', url + '/a/b', '--provider=forgejo' ];
+        await assert.rejects(command(...add, '--dry-run'), /Multiple RPMs/);
         add.push('--asset=app-*.rpm');
-        const preview=await command(...add,'--dry-run');
-        assert.match(preview.stdout,/desktop-v\*/);
-        const id=preview.stderr.match(/Source ID: ([a-zA-Z0-9_-]+)/)[1];
-        const path='/etc/rpmbridge/sources.d/'+id+'.toml';
-        assert(!existsSync(path)&&!existsSync(path+'.disabled'));
+        const preview = await command(...add, '--dry-run');
+        assert.match(preview.stdout, /desktop-v\*/);
+        const id = preview.stderr.match(/Source ID: ([a-zA-Z0-9_-]+)/)[1];
+        const path = '/etc/rpmbridge/sources.d/' + id + '.toml';
+        assert(!existsSync(path) && !existsSync(path + '.disabled'));
+        assert.doesNotMatch(preview.stdout, /allow_unsigned/);
+        const unsigned = [...add, '--allow-unsigned' ];
+        const consent = await command(...unsigned, '--dry-run');
+        assert.match(consent.stdout, /allow_unsigned = true/);
+        assert.match(consent.stderr, /future update/);
+        await promisify(execFile)('dnf', [ '--assumeno', 'rpmbridge', ...unsigned ]);
+        assert(!existsSync(path));
         await command(...add);
-        files.push(path,path+'.disabled');
-        assert.equal(readFileSync(path,'utf8').trim(),preview.stdout.trim());
-        await assert.rejects(command(...add),/already exists/);
-        await command('validate',id);
-        await command('check',id);
-        await command('disable',id);
-        assert((await command('list')).stdout.includes(id+'\tdisabled'));
-        await command('enable',id);
-        assert((await command('info',id)).stdout.includes('app-*.rpm'));
-        writeFileSync(path,'broken');
-        await assert.rejects(command('validate',id));
-        await command('disable',id);
-        await assert.rejects(command('enable',id));
-        await command('remove',id);
-        assert(!existsSync(path)&&!existsSync(path+'.disabled'));
-        assert.equal(full,0);
-        const names=['a','b'].map(suffix=>'fixture-'+process.pid+'-'+suffix);
-        for(const name of names){
-            const path='/etc/rpmbridge/sources.d/'+name+'.toml';
-            writeFileSync(path,cfg.replace('/manifest','/parallel-'+name),{flag:'wx'});
+        files.push(path, path + '.disabled');
+        assert.equal(readFileSync(path, 'utf8').trim(), preview.stdout.trim());
+        await assert.rejects(command(...add), /already exists/);
+        await command('validate', id);
+        await command('check', id);
+        await command('disable', id);
+        assert((await command('list')).stdout.includes(id + '\tdisabled'));
+        await command('enable', id);
+        assert((await command('info', id)).stdout.includes('app-*.rpm'));
+        writeFileSync(path, 'broken');
+        await assert.rejects(command('validate', id));
+        await command('disable', id);
+        await assert.rejects(command('enable', id));
+        await command('remove', id);
+        assert(!existsSync(path) && !existsSync(path + '.disabled'));
+        assert.equal(full, 0);
+        await command(...unsigned);
+        assert.equal(readFileSync(path, 'utf8').trim(), consent.stdout.trim());
+        scenario = 'missing';
+        writeFileSync(path, consent.stdout + '\n[metadata]\nallow_full_download = true\n');
+        await assert.rejects(command('check', id), /external SHA-256/);
+        assert.equal(full, 0);
+        scenario = 'valid';
+        if (process.argv.includes('--transaction')) {
+            const install = () => promisify(execFile)(
+                'dnf', [ '-y', '--repo=rpmbridge-' + id, '--setopt=tsflags=test', 'install', id ],
+                {timeout : 30000});
+            writeFileSync(path, preview.stdout);
+            await assert.rejects(install(), /not signed|unsigned|signature verification failed/i);
+            writeFileSync(path, consent.stdout);
+            await install();
+        }
+        await command('remove', id);
+        const names = [ 'a', 'b' ].map(suffix => 'fixture-' + process.pid + '-' + suffix);
+        for (const name of names) {
+            const path = '/etc/rpmbridge/sources.d/' + name + '.toml';
+            writeFileSync(path, cfg.replace('/manifest', '/parallel-' + name), {flag : 'wx'});
             files.push(path);
         }
         // Neither request receives a response until the other reaches the server.
-        await promisify(execFile)('dnf',[...names.map(n=>'--repo=rpmbridge-'+n),'repoquery'],{timeout:15000});
-        assert.equal(waiting.length,2);
+        await promisify(execFile)('dnf', [...names.map(n => '--repo=rpmbridge-' + n), 'repoquery' ],
+                                  {timeout : 15000});
+        assert.equal(waiting.length, 2);
     }
     console.log('HTTPS, conditional requests, concurrent refresh, cleanup and offline recovery passed');
 } finally {
-    for(const file of files)rmSync(file,{force:true});
+    for (const file of files)
+        rmSync(file, {force : true});
     server?.close();
-    rmSync(anchor,{force:true});
-    execFileSync('update-ca-trust',['extract']);
-    rmSync(tmp,{recursive:true,force:true});
+    rmSync(anchor, {force : true});
+    execFileSync('update-ca-trust', [ 'extract' ]);
+    rmSync(tmp, {recursive : true, force : true});
 }

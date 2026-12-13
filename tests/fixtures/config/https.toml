@@ -1,0 +1,7 @@
+[source]
+provider = "json"
+url = "{origin}/manifest"
+items = "$[*]"
+link = "$.link"
+digest = "$.digest"
+size_path = "$.size"

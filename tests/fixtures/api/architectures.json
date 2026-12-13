@@ -1,0 +1,16 @@
+[
+  {
+    "tag_name": "v1",
+    "assets": [
+      {
+        "name": "app-1.0-1.x86_64.rpm",
+        "browser_download_url": "https://example.org/app.rpm",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "name": "app-1.0-1.aarch64.rpm",
+        "browser_download_url": "https://example.org/arm.rpm"
+      }
+    ]
+  }
+]

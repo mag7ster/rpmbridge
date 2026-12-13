@@ -6,7 +6,7 @@ License: LicenseRef-Unspecified AND Apache-2.0 AND BSL-1.0
 Source0: %{name}-%{version}.tar.gz
 BuildRequires: gcc-c++ cmake ninja-build pkgconf-pkg-config
 BuildRequires: dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel
-BuildRequires: openssl-devel re2-devel tomlplusplus-devel
+BuildRequires: openssl-devel re2-devel tomlplusplus-devel gtest-devel
 Requires: dnf5
 Provides: dnf5-command(rpmbridge)
 Provides: bundled(lexbor) = 3.0.0

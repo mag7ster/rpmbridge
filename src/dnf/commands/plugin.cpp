@@ -33,6 +33,8 @@ void Management::set_argument_parser() {
         return;
     dry =
         make_unique<libdnf5::cli::session::BoolOption>(*this, "dry-run", 0, "Preview without saving", false);
+    allow_unsigned = make_unique<libdnf5::cli::session::BoolOption>(
+        *this, "allow-unsigned", 0, "Disable RPM signature checks for this source and future updates", false);
     auto option = [&](const char *name, libdnf5::OptionString &opt, const char *desc) {
         auto arg = get_session().get_argument_parser().add_new_named_arg(name);
         arg->set_long_name(name);

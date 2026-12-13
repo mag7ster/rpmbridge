@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
             if (argc == 4)
                 profile_dir = argv[3];
             validate(toml::parse_file(argv[2]));
-        } else if (mode == "--suggest" && argc == 8) {
+        } else if (mode == "--suggest" && argc == 9) {
             fs::path root = argv[2];
             auto source = from_url(argv[3], argv[4]);
             if (*argv[5])
@@ -23,6 +23,8 @@ int main(int argc, char **argv) {
             if (*argv[6])
                 source.insert("tag", argv[6]);
             toml::table cfg{{"source", source}};
+            if (string_view(argv[8]) == "--allow-unsigned")
+                cfg.insert("trust", toml::table{{"allow_unsigned", true}});
             if (*argv[7])
                 cfg.insert("checksum", toml::table{{"provider", "file"}, {"checksum_url", argv[7]}});
             ostringstream text;

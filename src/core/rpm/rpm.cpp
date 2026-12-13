@@ -54,7 +54,7 @@ static void report_signature(const fs::path &path) {
     if (!present)
         cerr << "Warning: unsigned RPM. Default DNF signature checks will reject it.\n";
     else
-        cerr << "Signature present. DNF verifies trust during installation.\n";
+        cerr << "Signature present. Trust has not been verified.\n";
 }
 Package package(Asset a, const Cache &cache, bool full, bool inspect) {
     check(a.url.starts_with("https://") && a.url.find_first_of(" \t\r\n") == string::npos &&

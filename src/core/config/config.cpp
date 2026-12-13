@@ -95,6 +95,6 @@ void validate(const toml::table &cfg) {
               "Set checksum.sha256 to 64 lowercase hex characters");
 
     if (cfg["trust"]["allow_unsigned"].value_or(false))
-        check(src == "direct" && sum == "config",
-              "Unsigned packages require a direct URL and a pinned lowercase SHA-256");
+        check(release || (src == "direct" && sum == "config"),
+              "trust.allow_unsigned requires a release profile or a direct URL with pinned checksum.sha256");
 }

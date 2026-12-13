@@ -1,1 +1,0 @@
-repos_configured:::mode=json raise_error=1:/usr/bin/python3 /opt/dnf5-external-rpm/adapter.py

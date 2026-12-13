@@ -1,0 +1,13 @@
+[
+  {
+    "tag_name": "v2",
+    "assets": {
+      "links": [
+        {
+          "name": "app.rpm",
+          "url": "https://example.org/downloads/app.rpm"
+        }
+      ]
+    }
+  }
+]

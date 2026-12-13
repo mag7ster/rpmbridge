@@ -1,0 +1,10 @@
+version = 1
+
+[source]
+provider = "direct"
+url = "https://example.org/downloads/app.rpm"
+
+[checksum]
+provider = "config"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+length = 1234

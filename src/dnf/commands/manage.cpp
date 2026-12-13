@@ -44,7 +44,7 @@ void Management::run() {
     auto suggested = fs::path(tmp.path) / "source.toml";
     if (action == "add") {
         ::run({worker, "--suggest", tmp.path, id, provider.get_value(), asset.get_value(), tag.get_value(),
-               checksum.get_value()});
+               checksum.get_value(), allow_unsigned->get_value() ? "--allow-unsigned" : "--signed"});
         if (!getline(ifstream(tmp.path + "/id"), id))
             throw runtime_error("Cannot read suggested source ID");
         cout << ifstream(suggested).rdbuf() << flush;

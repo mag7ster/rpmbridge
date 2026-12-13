@@ -8,8 +8,10 @@ toml::table profile(string id) {
     if (id == "codeberg" || id == "gitea")
         id = "forgejo";
     auto file = filesystem::path("/etc/rpmbridge/profiles.d") / (id + ".toml");
-    if (!filesystem::exists(file))
+    if (!profile_dir.empty())
         file = profile_dir / (id + ".toml");
+    else if (!filesystem::exists(file))
+        file = filesystem::path("/usr/share/rpmbridge/profiles") / (id + ".toml");
     check(filesystem::is_regular_file(file),
           "Unknown release profile " + id + " (see /etc/rpmbridge/profiles.d)");
     auto p = toml::parse_file(file.string());

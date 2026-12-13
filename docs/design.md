@@ -18,7 +18,11 @@ rpmbridge targets projects that publish individual RPMs without repository metad
 
 Run `tools/check-cpp.sh` after C++ changes. It checks formatting and runs clang-tidy against `build/compile_commands.json`. Use `tools/clangd-container.sh CONTAINER SOURCE_DIR` to refresh the host database and exported headers after changing a container build's sources or dependencies.
 
-Run `ctest --test-dir build --output-on-failure` for offline checks. Run `tests/native.sh` only in a clean Fedora 45 test container with the plugin installed. This test installs and upgrades a signed RPM.
+GoogleTest is a build-only dependency for unit tests. Configure with `-DBUILD_TESTING=OFF` to omit the tests and GoogleTest. Run `ctest --test-dir build --output-on-failure` for offline checks or add `-R Discovery` to run only the discovery suite. Run `./build/core_tests` directly from the project root. CTest sets that working directory automatically.
+
+Store sample documents and source configurations in `tests/fixtures/`. Keep the expected results in the tests. The test runner uses the repository's `profiles/` directory and ignores system profile overrides.
+
+Run `tests/native.sh` only in a clean Fedora 45 test container with the plugin installed. This test installs and upgrades a signed RPM.
 
 In a disposable Podman container with Node.js, OpenSSL, ca-certificates and the matching plugin installed, run the following from the source directory. Supply an RPM built for the host architecture with a package name absent from the source directory. The test temporarily trusts a local test certificate inside the container.
 
@@ -27,6 +31,8 @@ node tests/https.mjs /path/to/fixture.rpm ./build/prepare --dnf
 ```
 
 The loopback server tests failed ranges, damaged headers, concurrent workers, HTTP 304, offline recovery and cleanup. Omit `--dnf` to test the worker alone.
+
+Add `--transaction` alongside `--dnf` to test signature enforcement with an unsigned RPM whose dependencies are installed. Use a package absent from the RPM database. DNF runs the transaction with `tsflags=test`.
 
 ## Next steps
 

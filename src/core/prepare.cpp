@@ -37,7 +37,14 @@ void prepare(fs::path file, fs::path root, string mode, string key) {
     set<string> names;
     string identity;
     const bool inspect = mode == "inspect" || mode == "suggest";
+    const bool allow_unsigned = cfg["trust"]["allow_unsigned"].value_or(false);
+    if (inspect && allow_unsigned)
+        cerr
+            << "Warning: RPM signature checks disabled for all packages and future updates from this source. "
+               "A compromised source can replace both an RPM and its SHA-256.\n";
     for (auto &asset : assets) {
+        if (allow_unsigned)
+            check(!asset.digest.empty(), "trust.allow_unsigned requires an external SHA-256 for each RPM");
         auto p = package(asset, cache, cfg["metadata"]["allow_full_download"].value_or(false), inspect);
         auto name = cr_package_nevra(p.get());
         check(names.insert(name).second, "Duplicate NEVRA, narrow source.asset");

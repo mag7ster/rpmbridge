@@ -1,0 +1,8 @@
+[source]
+provider = "regex"
+url = "https://example.org/downloads/index"
+regex = 'href="(app)\.rpm"'
+template = "{url}.rpm"
+
+[checksum]
+provider = "header"

@@ -21,7 +21,7 @@ install -m644 examples/new.toml "$dir/test.toml"
 dnf -y --repo=rpmbridge-test upgrade adns
 rpm -q adns-1.6.2-2.fc45
 printf '\n[trust]\nallow_unsigned=true\n' >> "$dir/github.toml"
-if dnf --repo=rpmbridge-github repoquery > /tmp/unsafe.log 2>&1; then exit 1; fi
+if dnf --setopt=rpmbridge-github.mirrorlist=https://example.invalid/list --repo=rpmbridge-github repoquery > /tmp/unsafe.log 2>&1; then exit 1; fi
 grep -F allow_unsigned /tmp/unsafe.log
 dnf -q -C --repo=rpmbridge-test repoquery adns | grep '1.6.2'
 install -m644 examples/github.toml "$dir/github.toml"

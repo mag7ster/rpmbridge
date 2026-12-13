@@ -96,13 +96,9 @@ class Rpmbridge final : public plugin::IPlugin {
                 std::string text(std::istreambuf_iterator<char>(input), {});
                 auto key = sha(text);
                 auto config = toml::parse(text);
-                auto pin = config["trust"]["allow_unsigned"].value_or(false);
-                if (pin &&
-                    (config["source"]["provider"] != "direct" || config["checksum"]["provider"] != "config" ||
-                     !config["checksum"]["sha256"].is_string()))
-                    throw std::runtime_error(
-                        "trust.allow_unsigned requires direct and pinned checksum.sha256");
-                if (pin && (!cfg.get_mirrorlist_option().empty() || !cfg.get_metalink_option().empty()))
+                auto allow_unsigned = config["trust"]["allow_unsigned"].value_or(false);
+                if (allow_unsigned &&
+                    (!cfg.get_mirrorlist_option().empty() || !cfg.get_metalink_option().empty()))
                     throw std::runtime_error("Cannot combine allow_unsigned with mirrors");
                 auto mode = main.get_cacheonly_option().get_value() != "none" ? "offline"
                             : (refresh || repo->is_expired())                 ? "refresh"
@@ -114,7 +110,7 @@ class Rpmbridge final : public plugin::IPlugin {
                         throw std::runtime_error(file.string() + ": " + e.what());
                     }
                 });
-                jobs.emplace_back(std::move(worker), [this, repo = repo, root, key, pin] {
+                jobs.emplace_back(std::move(worker), [this, repo = repo, root, key, allow_unsigned] {
                     int fd = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
                     if (fd < 0)
                         throw std::runtime_error("Cannot open " + root.string());
@@ -123,7 +119,7 @@ class Rpmbridge final : public plugin::IPlugin {
                         throw std::runtime_error("Cannot lock " + root.string());
                     auto dest = fs::canonical(root / (key + ".current"));
                     auto &options = repo->get_config();
-                    if (pin)
+                    if (allow_unsigned)
                         options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
                     options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
                 });

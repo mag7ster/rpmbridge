@@ -65,11 +65,42 @@ Choose one independent `[checksum]` provider.
 | file | `checksum_url` relative to the RPM or absolute. Supports `{url}` and `{name}`. A custom RE2 `regex` must capture exactly one digest in group one. |
 | header | HTTP header named by `header`, defaulting to `Content-Digest` |
 
+For a shared manifest, use `--checksum-url SHA256SUMS`. The default parser expects one matching line with the SHA-256, whitespace, an optional `*` and the RPM filename. A file with two matching lines is rejected. For per-package files containing that same line format, use `--checksum-url '{name}.sha256'`.
+
+For a file containing only the digest, set the following in TOML. The CLI uses the default parser and cannot supply a custom regular expression.
+
+```toml
+[checksum]
+provider = "file"
+checksum_url = "{name}.sha256"
+regex = '^([a-fA-F0-9]{64})\s*$'
+```
+
+The URL is resolved relative to the RPM download URL. If the manifest lives at another location, supply its absolute HTTPS URL. The only checksum URL placeholders are `{name}` and `{url}`. Versioned manifests such as `project_1.2.3_checksums.txt` are not discovered automatically.
+
+The header provider reads the response to HEAD. Choose a header containing the digest of the complete RPM. For servers implementing [RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html), use `header = "Repr-Digest"` with a single SHA-256 value. A Content-Digest for an empty HEAD response does not represent the file.
+
 Optional `length` overrides the size in bytes. Otherwise the worker uses the source size, HEAD or a one-byte range probe. ETags only revalidate cached discovery and checksum documents.
 
 By default, preparation requires a digest, a size and working byte ranges. Setting `allow_full_download = true` in `[metadata]` permits a full preliminary download when these are unavailable. DNF still downloads the package during its own transaction.
 
-Signature checks are enabled by default. The only supported TOML exception is `allow_unsigned = true` in `[trust]` for a single direct URL with an independently verified digest pinned via `checksum.provider = "config"`. Update both the URL and pin for each new version.
+RPM signature checks are enabled by default. To trust a release source that publishes unsigned RPMs, review its generated TOML before enabling it.
+
+```sh
+dnf rpmbridge add https://github.com/owner/project --allow-unsigned --dry-run
+sudo dnf rpmbridge add https://github.com/owner/project --allow-unsigned
+```
+
+The second command asks for confirmation unless DNF already has a response such as `-y` or `--assumeno`. The flag saves this setting in the source file.
+
+```toml
+[trust]
+allow_unsigned = true
+```
+
+This disables DNF package signature checks for **all packages and future updates** from that source, including signed packages. System RPM policy may still require signatures. Every RPM must have an external SHA-256 even with `allow_full_download = true`. A compromised publisher can replace both an RPM and its checksum. Remove the setting to restore signature checks.
+
+The exception applies to release profiles and to direct URLs with an independently verified digest pinned via `checksum.provider = "config"`. Update both the direct URL and pin for each new version. Mirror lists and metalinks are incompatible with this setting.
 
 ## Source management
 

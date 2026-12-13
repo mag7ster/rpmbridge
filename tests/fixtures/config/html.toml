@@ -1,0 +1,8 @@
+[source]
+provider = "html"
+url = "https://example.org/downloads/index"
+selector = "div > a.pkg[href]"
+
+[checksum]
+provider = "file"
+checksum_url = "SHA256SUMS"

@@ -11,7 +11,7 @@ Tested on Fedora 45 (x86_64). From the repository root, run
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config rpm-build \
     dnf5-devel libdnf5-cli-devel libdnf5-devel rpm-devel createrepo_c-devel libcurl-devel \
-    openssl-devel re2-devel tomlplusplus-devel
+    openssl-devel re2-devel tomlplusplus-devel gtest-devel
 
 ./packaging/build-rpm.sh
 sudo dnf install ./dist/rpmbridge-*.x86_64.rpm
@@ -55,3 +55,5 @@ Use `dnf --refresh check-upgrade` to check for new releases before the one-hour 
 ## Security
 
 Only add sources you trust. By default, rpmbridge requires a SHA-256 checksum and HTTP range support. DNF checks RPM signatures, so an unsigned package can appear in search results and still fail to install.
+
+For trusted release sources, [`--allow-unsigned`](docs/configuration.md#checksums-and-trust) disables RPM signature checks for that source and its future updates. SHA-256 remains mandatory.

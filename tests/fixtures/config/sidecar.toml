@@ -1,0 +1,8 @@
+[source]
+provider = "direct"
+url = "https://example.org/downloads/app.rpm"
+
+[checksum]
+provider = "file"
+checksum_url = "{name}.sha256"
+regex = '^([a-fA-F0-9]{64})\s*$'

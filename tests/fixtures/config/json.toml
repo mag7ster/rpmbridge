@@ -1,0 +1,7 @@
+[source]
+provider = "json"
+url = "https://example.org/downloads/index"
+items = "$.files[*]"
+link = "$.link"
+size_path = "$.bytes"
+digest = "$.sum"
