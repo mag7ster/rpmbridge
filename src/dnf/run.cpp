@@ -1,5 +1,7 @@
 #include "run.h"
 
+#include "generation.h"
+#include "lock.h"
 #include "workspace.h"
 
 #include <array>
@@ -10,11 +12,17 @@
 #include <libdnf5/conf/vars.hpp>
 #include <memory>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <sysexits.h>
 #include <unistd.h>
 
 namespace rpmbridge::dnf::worker {
 namespace fs = std::filesystem;
+
+MetadataRequest& metadata_request() {
+    static thread_local MetadataRequest request;
+    return request;
+}
 
 fs::path cache_path(const libdnf5::ConfigMain& config, const std::string& repo_id) {
     auto root = geteuid() == 0 ? fs::path("/var/cache/rpmbridge/work")
@@ -62,6 +70,50 @@ bool invoke(Variables vars, bool skip_unavailable, auto... args) {
 } // namespace
 
 using std::string_literals::operator""s;
+
+std::string aggregate(const fs::path& inputs, const fs::path& root, const std::string& identity,
+                      const fs::path& dest) {
+    FileLock guard(root.parent_path(), FileLock::Mode::exclusive);
+    auto load = [&] {
+        auto generation = fs::read_symlink(root / "group.current");
+        if (generation.parent_path() != root ||
+            !generation.filename().string().starts_with(generation_prefix(identity))) {
+            return std::string{};
+        }
+        auto owners = output(generation / "owners");
+        if (owners.empty() ||
+            !generation.filename().string().starts_with(generation_prefix(identity) + sha(owners))) {
+            return std::string{};
+        }
+        snapshot(generation, dest);
+        return owners;
+    };
+    try {
+        if (auto owners = load(); !owners.empty()) {
+            return owners;
+        }
+    } catch (const std::runtime_error&) {
+        // Missing or damaged derived metadata can be rebuilt from the verified inputs offline.
+    }
+    if (geteuid() == 0) {
+        auto share = [](const fs::path& path, bool dir) {
+            if (chown(path.c_str(), 0, account().gid) || chmod(path.c_str(), dir ? 0750 : 0640)) {
+                throw std::system_error(errno, std::generic_category(), "Cannot share repository input");
+            }
+        };
+        for (const auto& file : fs::recursive_directory_iterator(inputs)) {
+            share(file.path(), file.is_directory());
+        }
+        share(inputs, true);
+    }
+    workspace(root);
+    invoke({}, false, "--merge"s, inputs.string(), root.string(), identity);
+    auto owners = load();
+    if (owners.empty()) {
+        throw std::runtime_error("Missing merged repository");
+    }
+    return owners;
+}
 
 void maintain(const fs::path& parent) {
     try {

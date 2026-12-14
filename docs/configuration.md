@@ -1,6 +1,6 @@
 # Source configuration v1
 
-Place one TOML file per source in `/etc/rpmbridge/sources.d/`. A file named `example.toml` creates the DNF repository `rpmbridge-example`. Use ASCII letters, digits, hyphens and underscores in filenames. Use public HTTPS endpoints and keep credentials out of configuration files.
+Place one TOML file per source in `/etc/rpmbridge/sources.d/`. A file named `example.toml` defines the source ID `example`. DNF sees up to two [shared repositories](commands.md#repository-selection) grouped by signature policy. Use ASCII letters, digits, hyphens and underscores in filenames. Use public HTTPS endpoints and keep credentials out of configuration files.
 
 ```toml
 version = 1

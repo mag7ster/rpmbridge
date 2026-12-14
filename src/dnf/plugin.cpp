@@ -4,15 +4,10 @@
 #include "run.h"
 #include "temporary_directory.h"
 
-#include <algorithm>
 #include <array>
-#include <atomic>
 #include <deque>
 #include <filesystem>
-#include <format>
 #include <fstream>
-#include <future>
-#include <iostream>
 #include <libdnf5/base/base.hpp>
 #include <libdnf5/base/transaction.hpp>
 #include <libdnf5/base/transaction_package.hpp>
@@ -22,6 +17,7 @@
 #include <libdnf5/repo/repo_sack.hpp>
 #include <libdnf5/rpm/package.hpp>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <toml++/toml.hpp>
 #include <unistd.h>
@@ -37,7 +33,13 @@ namespace {
 std::exception_ptr last_error;
 
 class Rpmbridge final : public plugin::IPlugin2_1 {
-    std::map<fs::path, repo::RepoWeakPtr> sources;
+    struct Group {
+        repo::RepoWeakPtr repo;
+        std::vector<fs::path> files;
+        std::map<std::string, std::string> owners;
+    };
+
+    std::map<std::string, Group> groups;
 
     std::deque<TemporaryDirectory> snapshots;
 
@@ -45,26 +47,34 @@ public:
     using IPlugin2_1::IPlugin2_1;
 
     void goal_resolved(const base::Transaction& transaction) override {
+        std::map<fs::path, std::string> destinations;
         for (auto& item : transaction.get_transaction_packages()) {
             auto pkg = item.get_package();
             auto repo = pkg.get_repo_id();
-            if (!repo.starts_with("rpmbridge-")) {
-                continue;
-            }
-            auto id = repo.substr(10);
-            if (!sources.contains(fs::path("/etc/rpmbridge/sources.d") / (id + ".toml"))) {
+            auto group = groups.find(repo);
+            if (group == groups.end()) {
                 continue;
             }
             auto digest = pkg.get_checksum().get_checksum();
+            auto owner = group->second.owners.find(digest);
+            if (owner == group->second.owners.end()) {
+                throw std::runtime_error("Unknown RPM origin for " + pkg.get_nevra());
+            }
+            auto& id = owner->second;
             if (digest.starts_with(pending_prefix)) {
                 throw std::runtime_error(pkg.get_nevra() +
                                          " has no approved SHA-256. Run sudo dnf rpmbridge approve " + id);
+            }
+            fs::path dest = pkg.get_package_path();
+            auto [existing, unique] = destinations.emplace(dest, id);
+            if (!unique) {
+                throw std::runtime_error("RPM download filename conflict between " + existing->second +
+                                         " and " + id + ": " + dest.filename().string());
             }
             auto cached = approved_cache / (id + ".rpm");
             if (geteuid() != 0 || !fs::exists(cached) || pkg.is_available_locally()) {
                 continue;
             }
-            fs::path dest = pkg.get_package_path();
             if (dest.parent_path() != fs::path(pkg.get_repo()->get_cachedir()) / "packages" ||
                 dest.filename() == "." || dest.filename() == ".." || dest.filename().empty()) {
                 continue;
@@ -105,133 +115,100 @@ public:
             return;
         }
         for (auto& file : fs::directory_iterator(dir)) {
-            auto path = file.path();
+            const auto& path = file.path();
             if (path.extension() != ".toml") {
                 continue;
             }
             if (file.is_symlink() || !file.is_regular_file()) {
                 throw std::runtime_error("Expected regular source file: " + path.string());
             }
-            auto id = "rpmbridge-" + path.stem().string();
-            if (id == "rpmbridge-" ||
+            auto id = path.stem().string();
+            if (id.empty() ||
                 id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
                     std::string::npos) {
                 throw std::runtime_error("Invalid source filename " + path.string());
             }
-            auto repo = get_base().get_repo_sack()->create_repo(id);
-            auto& cfg = repo->get_config();
-            cfg.get_name_option().set(P::PLUGINDEFAULT, id);
-            cfg.get_enabled_option().set(P::PLUGINDEFAULT, true);
-            cfg.get_pkg_gpgcheck_option().set(P::PLUGINDEFAULT, true);
-            cfg.get_metadata_expire_option().set(P::PLUGINDEFAULT, 0);
-            sources.emplace(path, repo);
+            auto config = toml::parse_file(path.string());
+            auto group =
+                config["trust"]["allow_unsigned"].value_or(false) ? "rpmbridge-unsigned" : "rpmbridge";
+            auto [it, added] = groups.try_emplace(group);
+            if (added) {
+                auto repo = get_base().get_repo_sack()->create_repo(group);
+                auto& cfg = repo->get_config();
+                cfg.get_name_option().set(P::PLUGINDEFAULT, group);
+                cfg.get_enabled_option().set(P::PLUGINDEFAULT, true);
+                cfg.get_pkg_gpgcheck_option().set(P::PLUGINDEFAULT, true);
+                cfg.get_metadata_expire_option().set(P::PLUGINDEFAULT, 0);
+                it->second.repo = repo;
+            }
+            it->second.files.push_back(path);
         }
     }
 
     void repos_configured() override {
-
+        const auto& request = worker::metadata_request();
+        if (groups.empty() || (request && !request(get_base()))) {
+            return;
+        }
         // shortcut: --refresh expires repos after this hook, use the CLI flag until libdnf5 exposes it.
         bool refresh = false;
         std::ifstream args("/proc/self/cmdline");
         for (std::string arg; std::getline(args, arg, '\0');) {
-            if (arg == "--refresh") {
-                refresh = true;
-            }
+            refresh |= arg == "--refresh";
         }
-
-        // Only the helper processes run concurrently. All libdnf5 access stays on this thread.
-        struct PendingSource {
-            repo::RepoWeakPtr repo;
-            fs::path root;
-            std::string key;
-            bool allow_unsigned;
-            fs::path file;
-            std::string mode;
-            bool skip;
-            bool available = false;
-            bool changed = false;
-        };
-
-        if (sources.empty()) {
-            return;
-        }
-        FileLock sources_guard("/etc/rpmbridge/sources.d", FileLock::Mode::shared);
-        std::vector<PendingSource> jobs;
+        auto& main = get_base().get_config();
         const auto vars = worker::variables(*get_base().get_vars());
-        for (auto& [file, repo] : sources) {
-            if (!repo->is_enabled()) {
+        const std::string mode = main.get_cacheonly_option().get_value() != "none" ? "offline"
+                                 : refresh                                         ? "refresh"
+                                                                                   : "normal";
+        FileLock sources_guard("/etc/rpmbridge/sources.d", FileLock::Mode::shared);
+        const auto parent = worker::cache_path(main, "").parent_path();
+        bool changed = false;
+        std::map<std::string, std::string> nevras;
+        for (auto& [name, group] : groups) {
+            if (!group.repo->is_enabled()) {
                 continue;
             }
-            auto& cfg = repo->get_config();
-            auto& main = get_base().get_config();
-            auto root = worker::cache_path(main, repo->get_id());
-            try {
-                std::ifstream input(file);
-                std::string text(std::istreambuf_iterator<char>(input), {});
-                auto key = source_key(text, vars);
-                auto config = toml::parse(text);
-                auto allow_unsigned = config["trust"]["allow_unsigned"].value_or(false);
-                if (allow_unsigned &&
-                    (!cfg.get_mirrorlist_option().empty() || !cfg.get_metalink_option().empty())) {
-                    throw std::runtime_error("Cannot combine allow_unsigned with mirrors");
-                }
-                // DNF expires the local snapshot on every operation. Only an explicit
-                // refresh should bypass the worker's independent freshness check.
-                auto mode = main.get_cacheonly_option().get_value() != "none" ? "offline"
-                            : refresh                                         ? "refresh"
-                                                                              : "normal";
-                bool skip = cfg.get_skip_if_unavailable_option().get_value();
-                jobs.push_back({repo, std::move(root), std::move(key), allow_unsigned, file, mode, skip});
-            } catch (const std::exception& e) {
-                throw std::runtime_error(file.string() + ": " + e.what());
+            bool allow_unsigned = name == "rpmbridge-unsigned";
+            auto& options = group.repo->get_config();
+            bool skip = options.get_skip_if_unavailable_option().get_value();
+            if (!options.get_mirrorlist_option().empty() || !options.get_metalink_option().empty()) {
+                throw std::runtime_error("Cannot combine rpmbridge or allow_unsigned with mirrors");
             }
-        }
-        std::atomic_size_t next{};
-        std::vector<std::future<void>> workers;
-        for (size_t i = 0; i < jobs.size() && i < 4; ++i) {
-            workers.push_back(std::async(std::launch::async, [&] {
-                for (auto index = next++; index < jobs.size(); index = next++) {
-                    auto& job = jobs[index];
-                    try {
-                        std::error_code ec;
-                        const auto before = fs::last_write_time(job.root, ec);
-                        job.available =
-                            worker::prepare(vars, job.file, job.root, job.mode, job.key, job.skip);
-                        job.changed = job.mode != "offline" &&
-                                      (!job.available || before != fs::last_write_time(job.root, ec));
-                    } catch (const std::exception& e) {
-                        throw std::runtime_error(job.file.string() + ": " + e.what());
-                    }
-                }
-            }));
-        }
-        for (auto& task : workers) {
-            task.get();
-        }
-        for (auto& job : jobs) {
-            if (!job.available) {
-                std::cerr << std::format("Skipping unavailable repository {} for this operation.\n",
-                                         job.repo->get_id());
-                job.repo->disable();
+            TemporaryDirectory inputs("/tmp/rpmbridge-inputs-XXXXXX");
+            auto result =
+                worker::collect(group.files, parent, inputs.path(), vars, mode, allow_unsigned, skip);
+            changed |= result.changed;
+            if (result.available.empty()) {
+                group.repo->disable();
                 continue;
             }
-            FileLock reader(job.root, FileLock::Mode::shared);
-            auto& snapshot = snapshots.emplace_back("/tmp/rpmbridge-repo-XXXXXX");
-            worker::snapshot(job.root, job.key, snapshot.path());
-            auto dest = snapshot.path();
-            auto& options = job.repo->get_config();
-            if (job.allow_unsigned) {
+            auto dest = snapshots.emplace_back("/tmp/rpmbridge-repo-XXXXXX").path();
+            auto root = worker::cache_path(main, "merged-" + name);
+            std::istringstream manifest(worker::aggregate(inputs.path(), root, sha(result.identity), dest));
+            for (std::string digest, id, nevra; manifest >> digest;) {
+                if (!(manifest >> id >> nevra) || !result.available.contains(id) || digest.size() != 64 ||
+                    digest.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                    throw std::runtime_error("Invalid aggregate manifest");
+                }
+                auto [it, added] = nevras.emplace(nevra, id);
+                if (!added) {
+                    throw std::runtime_error("Conflicting RPM " + nevra + " in " + it->second + " and " + id);
+                }
+                if (!group.owners.emplace(digest, id).second) {
+                    throw std::runtime_error("Duplicate package digest in " + name);
+                }
+            }
+            if (allow_unsigned) {
                 options.get_pkg_gpgcheck_option().set(P::PLUGINCONFIG, false);
             }
-            if (job.mode == "offline" && options.get_mirrorlist_option().empty() &&
-                options.get_metalink_option().empty()) {
-                // The worker has already required a cache hit. DNF can read the fresh local snapshot.
-                job.repo->set_sync_strategy(repo::Repo::SyncStrategy::TRY_CACHE);
+            if (mode == "offline") {
+                group.repo->set_sync_strategy(repo::Repo::SyncStrategy::TRY_CACHE);
             }
             options.get_baseurl_option().set(P::RUNTIME, "file://" + dest.string());
         }
-        if (std::ranges::any_of(jobs, &PendingSource::changed)) {
-            worker::maintain(jobs.front().root.parent_path());
+        if (changed) {
+            worker::maintain(parent);
         }
     }
 };

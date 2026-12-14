@@ -1,3 +1,4 @@
+#include "../run.h"
 #include "manage.h"
 
 #include <array>
@@ -81,7 +82,14 @@ void Management::pre_configure() {
 namespace {
 class Commands final : public IPlugin {
 public:
-    using IPlugin::IPlugin;
+    explicit Commands(Context& context) : IPlugin(context) {
+        worker::metadata_request() = [&context](const libdnf5::Base& base) {
+            return &context.get_base() != &base ||
+                   context.get_load_available_repos() != Context::LoadAvailableRepos::NONE;
+        };
+    }
+
+    ~Commands() override { worker::metadata_request() = {}; }
 
     PluginAPIVersion get_api_version() const noexcept override { return PLUGIN_API_VERSION; }
 

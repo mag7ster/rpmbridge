@@ -2,18 +2,38 @@
 #include "variables.h"
 
 #include <filesystem>
+#include <functional>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace libdnf5 {
+class Base;
 class Vars;
 class ConfigMain;
 } // namespace libdnf5
 
 namespace rpmbridge::dnf::worker {
+// Only the CLI has a Context. Other libdnf5 clients retain normal preparation.
+using MetadataRequest = std::function<bool(const libdnf5::Base&)>;
+MetadataRequest& metadata_request();
+
 std::filesystem::path cache_path(const libdnf5::ConfigMain& config, const std::string& repo_id);
 std::string output(const std::filesystem::path& path, bool optional = false);
 
-void snapshot(const std::filesystem::path& root, const std::string& key, const std::filesystem::path& dest);
+struct Collection {
+    std::string identity;
+    std::set<std::string> available;
+    bool changed = false;
+};
+
+Collection collect(std::vector<std::filesystem::path>& files, const std::filesystem::path& parent,
+                   const std::filesystem::path& inputs, const Variables& vars, const std::string& mode,
+                   bool allow_unsigned, bool skip);
+
+std::string snapshot(const std::filesystem::path& generation, const std::filesystem::path& dest);
+std::string aggregate(const std::filesystem::path& inputs, const std::filesystem::path& root,
+                      const std::string& identity, const std::filesystem::path& dest);
 void maintain(const std::filesystem::path& parent);
 Variables variables(const libdnf5::Vars& vars);
 

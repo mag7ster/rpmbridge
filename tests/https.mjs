@@ -14,6 +14,7 @@ import {
     renameSync,
     statSync,
     chmodSync,
+    chownSync,
     readlinkSync,
     rmSync,
     writeFileSync,
@@ -27,7 +28,7 @@ import {promisify} from 'node:util';
 
 assert(existsSync('/run/.containerenv'), 'Use a disposable Podman container');
 const [fixture, prepare] = process.argv.slice(2);
-let rpm = readFileSync(fixture);
+let rpm = readFileSync(fixture), other, otherDownloads = 0;
 const tmp = mkdtempSync('/tmp/rpmbridge-');
 const anchor = '/etc/pki/ca-trust/source/anchors/' + tmp.split('/').pop() + '.crt';
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -158,23 +159,29 @@ try {
             return res.writeHead(200, {ETag : '"' + (scenario === 'valid' ? 'release' : scenario) + '"'})
                 .end(JSON.stringify([ {link : '/test.rpm', digest, size : rpm.length} ]));
         }
-        assert.equal(req.url, '/test.rpm');
+        if (req.url === '/other-manifest' || req.url === '/collision-manifest') {
+            const link = req.url === '/other-manifest' ? '/other.rpm' : '/second/test.rpm';
+            return res.end(JSON.stringify([{link, digest: sha(other), size: other.length}]));
+        }
+        assert(['/other.rpm', '/second/test.rpm', '/test.rpm'].includes(req.url));
+        const artifact = req.url === '/test.rpm' ? rpm : other;
         if (!req.headers.range) {
-            full++;
-            return res.writeHead(200).end(scenario === 'substitute' ? Buffer.alloc(rpm.length) : rpm);
+            if (artifact === other) otherDownloads++;
+            else full++;
+            return res.writeHead(200).end(scenario === 'substitute' ? Buffer.alloc(artifact.length) : artifact);
         }
         ranges++;
         const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range).map(Number);
-        assert(end < rpm.length - 1);
+        assert(end < artifact.length - 1);
         if (scenario === 'ignored' || scenario === 'fallback')
-            return res.writeHead(200).end(scenario === 'substitute' ? Buffer.alloc(rpm.length) : rpm);
-        const total = scenario === 'changed' ? rpm.length + 1 : rpm.length;
+            return res.writeHead(200).end(scenario === 'substitute' ? Buffer.alloc(artifact.length) : artifact);
+        const total = scenario === 'changed' ? artifact.length + 1 : artifact.length;
         res.writeHead(206, {'Content-Range' : 'bytes ' + start + '-' + end + '/' + total});
         if (scenario === 'disconnect')
             return res.destroy();
         if (scenario === 'bad-magic')
             return res.end(Buffer.alloc(end - start + 1));
-        res.end(rpm.subarray(start, scenario === 'short' ? end : end + 1));
+        res.end(artifact.subarray(start, scenario === 'short' ? end : end + 1));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     url = 'https://127.0.0.1:' + server.address().port;
@@ -232,17 +239,18 @@ try {
         await measure('baseline', '--disable-plugin=rpmbridge', '--disablerepo=*');
         await measure('empty', '--disablerepo=*');
         for (const count of [1, 10, 50]) {
-            const repos = [];
+            for (const file of files.splice(0)) rmSync(file);
+            const repos = ['--repo=rpmbridge'];
             for (let i = 0; i < count; ++i) {
                 const id = 'bench-' + process.pid + '-' + count + '-' + i;
                 const path = '/etc/rpmbridge/sources.d/' + id + '.toml';
                 writeFileSync(path, cfg, {flag : 'wx'});
                 files.push(path);
-                repos.push('--repo=rpmbridge-' + id);
             }
             await measure(count + ' cold', ...repos);
             const coldRequests = requests;
-            await measure(count + ' warm', ...repos);
+            for(let repeat = 0; repeat < 3; repeat++)
+                await measure(count + ' warm', ...repos);
             assert.equal(requests, coldRequests);
             await measure(count + ' offline', '-C', ...repos);
             await measure(count + ' refresh', '--refresh', ...repos);
@@ -250,7 +258,7 @@ try {
         const outage = '/etc/rpmbridge/sources.d/bench-outage.toml';
         writeFileSync(outage, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});
         files.push(outage);
-        await measure('outage', '--repo=rpmbridge-bench-outage', '--repo=rpmbridge-bench-' + process.pid + '-1-0');
+        await measure('outage', '--repo=rpmbridge');
         for (const file of files.splice(0))
             rmSync(file);
         manifestRequests = ranges = conditional = 0;
@@ -260,7 +268,7 @@ try {
         const path = '/etc/rpmbridge/sources.d/signed-fixture.toml';
         const pkg = 'rpmbridge-fixture';
         const transact = op => promisify(execFile)(
-            'dnf', [ '-y', '--refresh', '--repo=rpmbridge-signed-fixture', op, pkg ], {timeout : 30000});
+            'dnf', [ '-y', '--refresh', '--repo=rpmbridge', op, pkg ], {timeout : 30000});
         writeFileSync(path, cfg, {flag : 'wx'});
         files.push(path);
         rpm = readFileSync(bundle + '/rpmbridge-fixture-1.rpm');
@@ -278,15 +286,19 @@ try {
         const saved = '/var/cache/rpmbridge/approved/signed-fixture.rpm';
         files.push(approval, saved);
         writeFileSync(path, cfg.replace('digest = "$.digest"', '') + '\n[trust]\nmissing_checksum = "manual"\n');
-        await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge-signed-fixture', 'install', bundle + '/rpmbridge-other-1.rpm']);
+        await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge', 'install', bundle + '/rpmbridge-other-1.rpm']);
+        other = readFileSync(bundle + '/rpmbridge-other-2.rpm');
+        const otherPath = '/etc/rpmbridge/sources.d/signed-other.toml';
+        writeFileSync(otherPath, cfg.replace('/manifest', '/other-manifest'), {flag: 'wx'});
+        files.push(otherPath);
         const mixed = () => promisify(execFile)('dnf', [
-            '-y', '--repo=rpmbridge-signed-fixture', 'upgrade', pkg, bundle + '/rpmbridge-other-2.rpm'
+            '-y', '--repo=rpmbridge', 'upgrade', pkg, 'rpmbridge-other'
         ]);
         const approve = () => promisify(execFile)('bash', ['-ec',
             "printf 'y\\ny\\n' | dnf rpmbridge approve signed-fixture"]);
         full = 0;
         const pending = await promisify(execFile)('dnf', [
-            '--repo=rpmbridge-signed-fixture', '--setopt=optional_metadata_types=filelists',
+            '--repo=rpmbridge', '--setopt=optional_metadata_types=filelists',
             'repoquery', '--available', '--files', pkg
         ]);
         assert(pending.stdout.includes('/usr/share/rpmbridge-fixture/version'));
@@ -302,20 +314,26 @@ try {
         assert.equal(sha(readFileSync(saved)), sha(rpm));
         const approved = readFileSync(approval, 'utf8');
         assert(approved.includes(sha(rpm)));
-        const query = () => promisify(execFile)('dnf', ['--repo=rpmbridge-signed-fixture', 'repoquery', '--available', pkg]);
+        const query = () => promisify(execFile)('dnf', ['--repo=rpmbridge', 'repoquery', '--available', pkg]);
         const result = await query();
         assert.match(result.stdout, /rpmbridge-fixture-(?:0:)?2-1\.noarch/, result.stderr);
         writeFileSync(approval, approved.replace('test.rpm', 'different.rpm'));
         await assert.rejects(mixed(), /rpmbridge approve signed-fixture/);
         writeFileSync(approval, approved);
+        writeFileSync(otherPath, cfg.replace('/manifest', '/collision-manifest'));
+        await assert.rejects(mixed(), /RPM download filename conflict/);
+        writeFileSync(otherPath, cfg.replace('/manifest', '/other-manifest'));
+        assert.equal(otherDownloads, 0);
         await mixed();
+        assert.equal(otherDownloads, 1);
         assert.equal(full, 1);
         assert.equal(installed(), '2');
         assert.equal(readFileSync('/usr/share/rpmbridge-other/version','utf8').trim(), '2');
-        await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge-signed-fixture', 'remove', 'rpmbridge-other']);
+        await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge', 'remove', 'rpmbridge-other']);
         console.log('Mixed transaction blocked, manually approved and reused exactly one full download');
         await transact('remove');
         rmSync(path);
+        rmSync(otherPath);
         rpm = readFileSync(fixture);
         manifestRequests = ranges = full = conditional = 0;
         console.log('Signed install, rejected substitution, signed upgrade and removal passed');
@@ -523,12 +541,22 @@ try {
         chmodSync(path, 0o600);
         await command('validate', id);
         await command('check', id);
+        const repoId = 'rpmbridge';
+        const runDnf = (...args) => promisify(execFile)('dnf', ['-q', '--repo=' + repoId, ...args]);
+        const beforeList = requests;
+        for (const args of [['repolist'], ['--refresh', 'repolist'], ['repo', 'list', '--all']]) {
+            assert((await runDnf(...args)).stdout.includes(repoId));
+        }
+        await runDnf('repoquery', '--installed');
+        assert.equal(requests, beforeList);
+        assert((await runDnf('--refresh', 'repo', 'info')).stdout.includes(repoId));
+        assert(requests > beforeList);
         const local = '/etc/rpmbridge/profiles.d/fixture' + process.pid + '.toml';
         const profile = readFileSync('/usr/share/rpmbridge/profiles/forgejo.toml', 'utf8');
         writeFileSync(local, profile, {flag : 'wx'});
         files.push(local);
         writeFileSync(path, preview.stdout.replace('forgejo', 'fixture' + process.pid));
-        const repoQuery = (...args) => promisify(execFile)('dnf', [ ...args, '--repo=rpmbridge-' + id, 'repoquery' ]);
+        const repoQuery = (...args) => promisify(execFile)('dnf', [ ...args, '--repo=rpmbridge', 'repoquery' ]);
         await Promise.all([repoQuery(), repoQuery()]);
         await repoQuery('-C');
         writeFileSync(local, profile.replace('$.tag_name', '$.other_tag'));
@@ -551,14 +579,16 @@ try {
             renameSync(status + '.saved', status);
         }
         chmodSync(path, 0o644);
-        assert.match((await command('list')).stdout, /system cache/);
+        const listing = (await command('list')).stdout;
+        assert.match(listing, /system cache/);
+        assert(listing.includes(id + '\tenabled\trpmbridge\t'));
         const quiet = await promisify(execFile)('dnf', [ '--quiet', 'rpmbridge', 'list' ]);
         assert(!quiet.stdout.includes('system cache'));
         assert(preview.stdout.includes("package = '" + packageName + "'"));
         writeFileSync(path, preview.stdout.replace("package = '" + packageName + "'", "package = 'unexpected'"));
         await assert.rejects(command('check', id), /Expected package unexpected/);
-        const mismatch = await promisify(execFile)('dnf', [ '--repo=rpmbridge-' + id, 'repoquery' ]);
-        assert.match(mismatch.stderr, /Skipping unavailable repository/);
+        const mismatch = await promisify(execFile)('dnf', [ '--repo=rpmbridge', 'repoquery' ]);
+        assert.match(mismatch.stderr, /Skipping unavailable source/);
         assert(!mismatch.stdout.includes(packageName));
         writeFileSync(path, preview.stdout);
         const saved = '# keep me\n' + readFileSync(path, 'utf8');
@@ -568,7 +598,7 @@ try {
         assert.match((await command('list')).stdout, /Waiting for desktop-v2.0 until/);
         writeFileSync(path, saved);
         scenario = 'renamed';
-        const refreshed = await promisify(execFile)('dnf', [ '--refresh', '--repo=rpmbridge-' + id, 'repoquery' ]);
+        const refreshed = await promisify(execFile)('dnf', [ '--refresh', '--repo=rpmbridge', 'repoquery' ]);
         assert.match(refreshed.stderr, /Archived, Asset mismatch: desktop-v2.0/);
         assert(refreshed.stdout.includes(packageName));
         const diagnosis = await command('check', id);
@@ -610,14 +640,27 @@ try {
         await assert.rejects(command('check', id), /external SHA-256/);
         assert.equal(full, 0);
         scenario = 'valid';
+        assert((await command('list')).stdout.includes(id + '\tenabled\trpmbridge-unsigned\t'));
+        const secondPath = '/etc/rpmbridge/sources.d/signed-copy.toml';
+        writeFileSync(secondPath, cfg, {flag: 'wx'});
+        files.push(secondPath);
+        const both = (...args) => promisify(execFile)('dnf', ['-q', '--repo=rpmbridge*', ...args]);
+        const beforeGroups = requests;
+        const listed = (await both('repo', 'list')).stdout;
+        assert.match(listed, /^rpmbridge\s/m);
+        assert.match(listed, /^rpmbridge-unsigned\s/m);
+        assert.equal(requests, beforeGroups);
+        await assert.rejects(both('repoquery'), /Conflicting RPM.*signed-copy/);
+        assert((await runDnf('repoquery')).stdout.includes(packageName));
+        rmSync(secondPath);
         if (process.argv.includes('--transaction')) {
-            const install = () => promisify(execFile)(
-                'dnf', [ '-y', '--repo=rpmbridge-' + id, '--setopt=tsflags=test', 'install', id ],
+            const install = repo => promisify(execFile)(
+                'dnf', [ '-y', '--repo=' + repo, '--setopt=tsflags=test', 'install', id ],
                 {timeout : 30000});
             writeFileSync(path, preview.stdout);
-            await assert.rejects(install(), /not signed|unsigned|signature verification failed/i);
+            await assert.rejects(install('rpmbridge'), /not signed|unsigned|signature verification failed/i);
             writeFileSync(path, consent.stdout);
-            await install();
+            await install('rpmbridge-unsigned');
         }
         await command('remove', id);
         assert(!existsSync(work));
@@ -628,57 +671,93 @@ try {
             files.push(path);
         }
         // The first worker waits until a fifth job starts in a pool of four.
-        await promisify(execFile)('dnf', [...names.map(n => '--repo=rpmbridge-' + n), 'repoquery' ],
+        await promisify(execFile)('dnf', ['--repo=rpmbridge', 'repoquery' ],
                                   {timeout : 15000});
         assert.equal(waiting.length, 2);
+        const aggregate = await promisify(execFile)('dnf', ['-q', '--repo=rpmbridge', 'repoquery']);
+        assert.equal(aggregate.stdout.trim().split('\n').length, 1);
+        const userHome = mkdtempSync('/tmp/rpmbridge-user-');
+        try {
+            const nobody = Number(execFileSync('id', ['-u', 'nobody']));
+            chownSync(userHome, nobody, -1);
+            const userQuery = (...args) => promisify(execFile)('runuser', [
+                '-u', 'nobody', '--', 'env', 'HOME=' + userHome, 'XDG_CACHE_HOME=' + userHome,
+                'dnf', '-q', '--setopt=cachedir=' + userHome + '/cache', '--repo=rpmbridge', ...args, 'repoquery'
+            ], {cwd: '/tmp'});
+            assert.equal((await userQuery()).stdout, aggregate.stdout);
+            const afterCold = requests;
+            assert.equal((await userQuery('-C')).stdout, aggregate.stdout);
+            assert.equal((await userQuery()).stdout, aggregate.stdout);
+            assert.equal(requests, afterCold);
+        } finally {
+            rmSync(userHome, {recursive: true, force: true});
+        }
+        const conflicting = '/etc/rpmbridge/sources.d/' + names[0] + '.toml';
+        const first = readFileSync(conflicting, 'utf8');
+        const merged = '/var/cache/rpmbridge/work/merged-rpmbridge/group.current';
+        const generation = readlinkSync(merged);
+        assert((await runDnf('-C','repoquery')).stdout.includes(packageName));
+        assert.equal(readlinkSync(merged), generation);
+        writeFileSync(generation + '/owners', 'corrupt');
+        assert((await runDnf('-C','repoquery')).stdout.includes(packageName));
+        assert.notEqual(readlinkSync(merged), generation);
+        const different = '\n[checksum]\nprovider = "config"\nsha256 = "' + sha('different') + '"\n';
+        writeFileSync(conflicting, first + different);
+        await assert.rejects(runDnf('repoquery'), /Conflicting checksums.*fixture-.*-a.*fixture-.*-b/);
+        writeFileSync(conflicting, first);
+        for (const name of names) {
+            files.push('/etc/rpmbridge/sources.d/' + name + '.toml.disabled');
+            await command('disable', name);
+        }
         const target = 'target-' + process.pid;
         const targetPath = '/etc/rpmbridge/sources.d/' + target + '.toml';
         writeFileSync(targetPath, cfg.replace('/manifest', '/fc${releasever}/${basearch}/manifest'), {flag: 'wx'});
         files.push(targetPath);
-        const query = (...options) => promisify(execFile)('dnf', [...options, '--repo=rpmbridge-' + target, 'repoquery']);
+        const query = (...options) => promisify(execFile)('dnf', [...options, '--repo=rpmbridge', 'repoquery']);
         assert((await query('--releasever=44')).stdout.includes(packageName));
         assert((await query('--releasever=44')).stdout.includes(packageName));
         assert((await query('--releasever=44', '-C')).stdout.includes(packageName));
         assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest']);
         assert((await query('--releasever=44', '--refresh')).stdout.includes(packageName));
         assert.match((await query('--releasever=45', '-C', '--setopt=skip_if_unavailable=true')).stderr,
-                     /Skipping unavailable repository/);
+                     /Skipping unavailable source/);
         await assert.rejects(query('--releasever=45', '-C', '--setopt=skip_if_unavailable=false'), /No cached metadata/);
         assert((await query('--releasever=45')).stdout.includes(packageName));
         assert.deepEqual(targetRequests, ['/fc44/x86_64/manifest', '/fc44/x86_64/manifest', '/fc45/x86_64/manifest']);
         scenario = 'limited';
         const limited = await query('--releasever=44', '--refresh', '--setopt=skip_if_unavailable=true');
         assert(!limited.stdout.includes(packageName));
-        assert.match(limited.stderr, /Skipping unavailable repository/);
+        assert.match(limited.stderr, /Skipping unavailable source/);
         const beforeRetry = requests;
         assert((await query('--releasever=44', '-C')).stdout.includes(packageName));
         const missing = await query('--releasever=46', '--refresh');
         assert(!missing.stdout.includes(packageName));
-        assert.match(missing.stderr, /Skipping unavailable repository/);
-        await assert.rejects(query('--releasever=44', '--refresh', '--setopt=rpmbridge-' + target + '.skip_if_unavailable=false'));
+        assert.match(missing.stderr, /Skipping unavailable source/);
+        await assert.rejects(query('--releasever=44', '--refresh', '--setopt=rpmbridge.skip_if_unavailable=false'));
         assert.equal(requests, beforeRetry);
         scenario = 'valid';
         await command('remove', target);
+        await command('enable', names[0]);
         const offline = 'outage-' + process.pid;
         const offlinePath = '/etc/rpmbridge/sources.d/' + offline + '.toml';
         writeFileSync(offlinePath, cfg.replace('/manifest', '/unavailable'), {flag : 'wx'});
         files.push(offlinePath);
-        const repo = 'rpmbridge-' + offline;
-        const args = [ '--repo=' + repo, '--repo=rpmbridge-' + names[0], '-q', 'repoquery' ];
+        const repo = 'rpmbridge';
+        const args = [ '--repo=' + repo, '-q', 'repoquery' ];
         const result = await promisify(execFile)('dnf', args, {timeout : 15000});
-        assert(result.stderr.includes('Skipping unavailable repository ' + repo));
+        assert(result.stderr.includes('Skipping unavailable source ' + offline));
         assert(result.stdout.includes(packageName));
         await assert.rejects(promisify(execFile)('dnf', [ '--setopt=skip_if_unavailable=false', ...args ]), /HTTP 503/);
         const overridden = await promisify(execFile)('dnf', [
             '--setopt=skip_if_unavailable=false', '--setopt=' + repo + '.skip_if_unavailable=true', ...args ]);
         assert(overridden.stdout.includes(packageName));
-        assert.match(overridden.stderr, /Skipping unavailable repository/);
+        assert.match(overridden.stderr, /Skipping unavailable source/);
         await assert.rejects(
             promisify(execFile)('dnf', [ '--setopt=' + repo + '.skip_if_unavailable=false', ...args ]),
             /HTTP 503/);
         await assert.rejects(command('check', offline), /HTTP 503/);
         writeFileSync(offlinePath, cfg.replace('/manifest', '/invalid-json'));
-        assert((await promisify(execFile)('dnf', args)).stderr.includes('Skipping unavailable repository ' + repo));
+        assert((await promisify(execFile)('dnf', args)).stderr.includes('Skipping unavailable source ' + offline));
         await assert.rejects(
             promisify(execFile)('dnf', [ '--setopt=' + repo + '.skip_if_unavailable=false', ...args ]),
             /Invalid API JSON/);

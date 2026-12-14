@@ -39,6 +39,7 @@ Native libdnf5 plugin for TOML-defined HTTPS sources with local RPM metadata.
 %config(noreplace) %{_sysconfdir}/dnf/libdnf5-plugins/rpmbridge.conf
 %{_sysconfdir}/rpmbridge
 %{_datadir}/rpmbridge
+%{_libdir}/librpmbridge-worker.so.0
 %{_libdir}/dnf5/plugins/rpmbridge_cmd_plugin.so
 %{_libdir}/libdnf5/plugins/rpmbridge.so
 %{_libexecdir}/rpmbridge

@@ -5,6 +5,7 @@
 #include "config.h"
 #include "discovery/diagnostics.h"
 #include "discovery/suggest.h"
+#include "generation.h"
 #include "hash.h"
 #include "net/http.h"
 #include "providers/providers.h"
@@ -156,22 +157,14 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     auto cfg = toml::parse(text);
     expand_variables(cfg, vars);
     auto profile = validate(cfg);
-    std::ostringstream mapping;
-    if (!profile.empty()) {
-        mapping << profile;
-    }
     const bool approving = mode == PrepareMode::approve;
     toml::table approval;
     if (!approving && cfg["trust"]["missing_checksum"]) {
-        auto path = approvals / (file.extension() == ".disabled" ? file.stem() : file.filename());
-        if (fs::exists(path)) {
-            approval = toml::parse(readfile(path));
-            validate_approval(approval);
-        }
-        mapping << "\nmanual-v1\n" << approval;
+        approval = read_approval(file);
     }
     Cache cache(root, key);
-    if (!cache.begin(mode, mapping.view())) {
+    if (!cache.begin(mode,
+                     generation_mapping(profile, cfg["trust"]["missing_checksum"].is_string(), approval))) {
         return;
     }
     if (cfg["source"]["provider"].value_or(std::string{}) == "github" && !cfg["source"]["host"] &&

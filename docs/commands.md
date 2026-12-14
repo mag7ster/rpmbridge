@@ -24,11 +24,11 @@ GitHub, GitLab.com, Codeberg and Gitea.com are detected by URL. Use a project UR
 
 ## Manage existing sources
 
-Use the ID shown by `list` without the `rpmbridge-` prefix.
+Use the source ID in the first column of `dnf rpmbridge list`.
 
 | Command after `dnf rpmbridge` | Action |
 | --- | --- |
-| `list` | Show source IDs and status |
+| `list` | Show source IDs, state, repository and cached status |
 | `info ID` | Display the path and TOML |
 | `validate ID` | Check the TOML and profile offline |
 | `check ID` | Refresh diagnostics and inspect RPM headers and signature presence |
@@ -61,14 +61,31 @@ Run `dnf rpmbridge check ID` to inspect candidates. Use `dnf rpmbridge repair ID
 
 Run `sudo dnf rpmbridge repair ID` to confirm the displayed change. As with other DNF commands, `-y` accepts the prompt. Repair edits one filter atomically, preserves comments and leaves trust settings unchanged. It never installs packages.
 
+## Repository selection
+
+DNF lists `rpmbridge` for sources that require RPM signatures and `rpmbridge-unsigned` for sources with `trust.allow_unsigned = true`. Each repository appears only when it has enabled sources. Listing repositories, even with `--refresh`, requires no network requests from rpmbridge.
+
+Old per-source repository IDs such as `rpmbridge-myapp` no longer exist. Update scripts and DNF overrides that use them. Configuration filenames and source IDs stay the same.
+
+```sh
+dnf rpmbridge list
+dnf --repo='rpmbridge*' repoquery --available
+sudo dnf --disable-repo=rpmbridge-unsigned upgrade
+sudo dnf rpmbridge disable myapp
+```
+
+DNF history identifies the group. Use `dnf rpmbridge check ID` to see the RPM names and URLs a source offers. Disabling an individual source persists until you run `sudo dnf rpmbridge enable ID`.
+
+Within a group, identical NEVRA and SHA-256 values yield one package from the first source ID in lexical order. Different digests for the same NEVRA stop preparation. A matching NEVRA across signature policies also stops preparation. Disable one of the conflicting sources or narrow its filters. If two selected packages share the same DNF download path, install them in separate transactions.
+
 ## Unavailable sources
 
-rpmbridge inherits DNF5's [`skip_if_unavailable`](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html) setting. If a repository cannot refresh its metadata, `true` skips that repository for the current operation with a warning and `false` stops the command. The same policy applies to missing metadata in cache-only mode. Defaults vary by distribution and repository.
+rpmbridge inherits DNF5's [`skip_if_unavailable`](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html) setting. If a source cannot refresh its metadata, `true` skips only that source for the current operation with a warning and `false` stops the command. The same policy applies to missing metadata in cache-only mode. Defaults vary by distribution and repository.
 
-Use `dnf --setopt=skip_if_unavailable=false upgrade` to set the global policy for one run or `dnf --setopt=rpmbridge-myapp.skip_if_unavailable=false upgrade` to require one source. Repository settings take precedence. Use `dnf rpmbridge check myapp` to diagnose the failure.
+Use `dnf --setopt=skip_if_unavailable=false upgrade` to set the global policy for one run or `dnf --setopt=rpmbridge.skip_if_unavailable=false upgrade` to require every enabled source in the signed group. Repository settings take precedence. Use `dnf rpmbridge check myapp` to diagnose the failure.
 
 The same policy applies to HTTP 429 and rate-limited HTTP 403 responses. The worker reports a retry time. A failed refresh never silently substitutes an older snapshot.
 
 Each source remembers the cooldown for metadata documents by origin, separately for authenticated and anonymous requests. Even `--refresh` respects this delay. It defaults to one minute and is capped at one day. Separate sources and machines can still consume a shared IP quota.
 
-Invalid configurations, failed certificate checks and corrupt metadata still raise errors. A failed refresh does not replace the previous cache. Use `dnf -C --repo=rpmbridge-myapp repoquery` to query cached metadata. After upgrading from a cache without an index checksum, run `dnf makecache` once for each user who needs offline access, including root. DNF handles failures during the actual package download.
+Invalid configurations, failed certificate checks and corrupt metadata still raise errors. A failed refresh does not replace the previous cache. Use `dnf -C --repo=rpmbridge repoquery` to query cached metadata. After upgrading from a cache without an index checksum, run `dnf makecache` once for each user who needs offline access, including root. DNF handles failures during the actual package download.

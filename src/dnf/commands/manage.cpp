@@ -86,7 +86,8 @@ void Management::run() {
     auto cache = [&](const std::string& id) { return worker::cache_path(config, "rpmbridge-" + id); };
     if (action == "list") {
         if (!get_context().get_quiet()) {
-            std::cout << "ID\tState\tStatus (" << (geteuid() == 0 ? "system" : "user") << " cache)\n";
+            std::cout << "ID\tState\tRepository\tStatus (" << (geteuid() == 0 ? "system" : "user")
+                      << " cache)\n";
         }
         std::vector<fs::directory_entry> entries(fs::directory_iterator(dir), fs::directory_iterator{});
         std::ranges::sort(entries);
@@ -98,13 +99,23 @@ void Management::run() {
             }
             if (file.extension() == ".toml") {
                 auto id = file.stem().string();
-                std::string state;
+                std::string state, repository = "-";
                 if (!entry.is_symlink() && entry.is_regular_file()) {
-                    auto key = source_key(contents(entry.path()), vars);
+                    auto text = contents(entry.path());
+                    auto key = source_key(text, vars);
+                    try {
+                        auto config = toml::parse(text);
+                        repository = config["trust"]["allow_unsigned"].value_or(false) ? "rpmbridge-unsigned"
+                                                                                       : "rpmbridge";
+                    } catch (const toml::parse_error&) {
+                        state = "Invalid TOML";
+                    }
                     std::istringstream input(worker::output(cache(id) / (key + ".status"), true));
-                    std::getline(input, state);
+                    if (state.empty()) {
+                        std::getline(input, state);
+                    }
                 }
-                std::cout << id << "\t" << (off ? "disabled" : "enabled") << '\t'
+                std::cout << id << "\t" << (off ? "disabled" : "enabled") << '\t' << repository << '\t'
                           << (state.empty() ? "Unchecked" : state) << '\n';
             }
         }
@@ -170,8 +181,8 @@ void Management::run() {
             throw;
         }
         fs::remove(staging);
-        std::cout << "Added repository rpmbridge-" << id
-                  << ".\nTo install the package, run\n  sudo dnf install " << package_name << '\n';
+        std::cout << "Added source " << id << ".\nTo install the package, run\n  sudo dnf install "
+                  << package_name << '\n';
         return;
     }
     if (!fs::is_regular_file(file)) {
@@ -224,10 +235,7 @@ void Management::run() {
         std::cout << file << '\n' << std::ifstream(file).rdbuf();
     } else if (action == "validate") {
         worker::validate(vars, file);
-        auto approval = approvals / (id + ".toml");
-        if (fs::exists(approval)) {
-            validate_approval(toml::parse_file(approval.string()));
-        }
+        read_approval(file);
     } else if (action == "check") {
         FileLock guard(dir, FileLock::Mode::shared);
         worker::inspect(vars, file, cache(id));

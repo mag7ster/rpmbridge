@@ -27,4 +27,17 @@ inline void validate_approval(const toml::table& record) {
         }
     }
 }
+
+inline toml::table read_approval(const std::filesystem::path& file) {
+    auto path = approvals / (file.extension() == ".disabled" ? file.stem() : file.filename());
+    if (!std::filesystem::exists(path)) {
+        return {};
+    }
+    if (std::filesystem::file_size(path) > (64ULL << 20)) {
+        throw std::runtime_error("Approval file exceeds 64 MiB");
+    }
+    auto record = toml::parse_file(path.string());
+    validate_approval(record);
+    return record;
+}
 } // namespace rpmbridge

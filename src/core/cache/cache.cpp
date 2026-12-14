@@ -1,5 +1,6 @@
 #include "cache.h"
 
+#include "generation.h"
 #include "hash.h"
 #include "metadata.h"
 #include "net/http.h"
@@ -92,12 +93,13 @@ fs::path Cache::generation(const std::string& identity) const {
 }
 
 bool Cache::begin(PrepareMode mode, std::string_view profile) {
-    prefix = profile.empty() ? "repo-" : "repo-v2-" + sha(profile) + "-";
+    prefix = generation_prefix(profile);
     const auto timestamp = modified(current);
     if (timestamp && fs::is_symlink(current) &&
         fs::read_symlink(current).filename().string().starts_with(prefix) &&
         (mode == PrepareMode::offline ||
-         (mode == PrepareMode::normal && std::chrono::system_clock::now() - *timestamp < 1h))) {
+         (mode == PrepareMode::normal &&
+          std::chrono::system_clock::now() - *timestamp < generation_lifetime))) {
         if (complete(current)) {
             return false;
         }

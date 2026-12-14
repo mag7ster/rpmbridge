@@ -4,6 +4,7 @@
 #include "net/http.h"
 #include "prepare.h"
 #include "profiles/profile.h"
+#include "rpm/rpm.h"
 #include "sandbox.h"
 
 #include <algorithm>
@@ -51,7 +52,11 @@ int main(int argc, char** argv) {
             vars = {argv[argc - 2], argv[argc - 1]};
             argc -= 3;
         }
-        if (mode == "--prune" && argc == 3) {
+        if (mode == "--merge" && argc == 5) {
+            fs::create_directories(argv[3]);
+            restrict_writes({argv[3]});
+            core::merge(argv[2], argv[3], argv[4]);
+        } else if (mode == "--prune" && argc == 3) {
             restrict_writes({argv[2]});
             core::maintain(argv[2], core::total_budget, "/etc/rpmbridge/sources.d");
         } else if (mode == "--check" && (argc == 3 || argc == 4)) {

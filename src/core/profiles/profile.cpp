@@ -1,5 +1,6 @@
 #include "profile.h"
 
+#include "generation.h"
 #include "providers/providers.h"
 
 #include <regex>
@@ -9,15 +10,7 @@ namespace rpmbridge::core {
 
 toml::table profile(std::string id) {
     check(std::regex_match(id, std::regex("[a-z][a-z0-9_-]*")), "Invalid release profile name");
-    if (id == "codeberg" || id == "gitea") {
-        id = "forgejo";
-    }
-    auto file = std::filesystem::path("/etc/rpmbridge/profiles.d") / (id + ".toml");
-    if (!profile_dir.empty()) {
-        file = profile_dir / (id + ".toml");
-    } else if (!std::filesystem::exists(file)) {
-        file = std::filesystem::path("/usr/share/rpmbridge/profiles") / (id + ".toml");
-    }
+    auto file = profile_path(id, profile_dir);
     check(std::filesystem::is_regular_file(file),
           "Unknown release profile " + id + " (see /etc/rpmbridge/profiles.d)");
     auto p = toml::parse_file(file.string());

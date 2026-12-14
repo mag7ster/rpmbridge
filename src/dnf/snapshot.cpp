@@ -83,11 +83,8 @@ void save(const fs::path& path, const std::string& data) {
     out.close();
 }
 
-void snapshot(const fs::path& root, const std::string& key, const fs::path& dest) {
-    auto generation = fs::read_symlink(root / (key + ".current"));
-    if (generation.parent_path() != root || !generation.filename().string().starts_with("repo-")) {
-        throw std::runtime_error("Invalid repository cache pointer");
-    }
+std::string snapshot(const fs::path& generation, const fs::path& dest) {
+    fs::create_directories(dest);
     auto dir = generation / "repodata";
     auto index = output(dir / "repomd.xml");
     if (sha(index) != output(generation / "repomd.sha256")) {
@@ -105,6 +102,7 @@ void snapshot(const fs::path& root, const std::string& key, const fs::path& dest
         save(dest / "repodata" / name, data);
     }
     save(dest / "repodata/repomd.xml", index);
+    return sha(index);
 }
 
 } // namespace rpmbridge::dnf::worker
