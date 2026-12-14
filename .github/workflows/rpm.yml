@@ -71,7 +71,10 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          base="rpmbridge-${GITHUB_REF_NAME#v}"
+          for arch in x86_64 aarch64; do
+            mv -- "$base"-*."$arch".rpm "$base.$arch.rpm"
+          done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "rpmbridge $GITHUB_REF_NAME" --generate-notes \
-            --notes "Fedora 44 and 45. Unsigned RPMs for x86_64 and aarch64." \
+            --title "rpmbridge $GITHUB_REF_NAME" --notes-from-tag \
             ./*.x86_64.rpm ./*.aarch64.rpm
