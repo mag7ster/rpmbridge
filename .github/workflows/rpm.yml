@@ -1,5 +1,11 @@
 name: RPM
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to rebuild and publish
+        required: true
+        type: string
   pull_request:
   push:
     branches: [main]
@@ -23,6 +29,8 @@ jobs:
     container: registry.fedoraproject.org/fedora:44
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
       - run: dnf install -y ansible-core dnf5-plugins rpm-build tar gzip redhat-rpm-config
       - run: ansible-playbook packaging/ci.yml -e arch=${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
@@ -58,23 +66,32 @@ jobs:
           dnf -q -C rpmbridge list | grep -Fx $'test\tdisabled\trpmbridge\tUnchecked'
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'v'))
     needs: smoke
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: rpm-*
           merge-multiple: true
       - env:
+          TAG: ${{ inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          base="rpmbridge-${GITHUB_REF_NAME#v}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          base="rpmbridge-${TAG#v}"
+          grep -Fq "project(rpmbridge VERSION ${TAG#v} " CMakeLists.txt
+          git tag --list "$TAG" --format='%(contents)' > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
           for arch in x86_64 aarch64; do
             mv -- "$base"-*."$arch".rpm "$base.$arch.rpm"
           done
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "rpmbridge $GITHUB_REF_NAME" --notes-from-tag \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "rpmbridge $TAG" --notes-file "$RUNNER_TEMP/notes.md" \
             ./*.x86_64.rpm ./*.aarch64.rpm
