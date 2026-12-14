@@ -8,7 +8,7 @@ The plugin reads RPM headers using HTTP range requests and caches repository met
 
 ## Install on Fedora 44 and 45
 
-Starting with v0.2.1, both Fedora versions use the same RPM per architecture. Download the [latest release](https://github.com/mag7ster/rpmbridge/releases/latest) for x86_64 or aarch64. The RPMs are unsigned. Compare the SHA-256 with the digest on GitHub before installing.
+Download the [latest release](https://github.com/mag7ster/rpmbridge/releases/latest) for x86_64 or aarch64. The RPMs are unsigned. Compare the SHA-256 with the digest on GitHub before installing.
 
 ```sh
 gh release download --repo mag7ster/rpmbridge --pattern "*.$(uname -m).rpm" --output rpmbridge.rpm
@@ -31,8 +31,8 @@ This tracks releases for your architecture. Signature checks block automatic upg
 For a signed source, use the package name printed by `add`. Keep other repositories enabled so DNF can resolve dependencies.
 
 ```sh
-sudo dnf install myapp
-sudo dnf upgrade myapp
+sudo dnf install rpmbridge
+sudo dnf upgrade rpmbridge
 ```
 
 See the [command reference](docs/commands.md) for filters, diagnostics and repairs. For other providers, write a [source configuration](docs/configuration.md) in `/etc/rpmbridge/sources.d/`.
