@@ -21,8 +21,8 @@ See [local build instructions](docs/build.md) to build from source.
 ## Check rpmbridge’s own releases
 
 ```sh
-dnf rpmbridge add https://github.com/mag7ster/rpmbridge --asset 'rpmbridge-*.${basearch}.rpm' --dry-run
-sudo dnf rpmbridge add https://github.com/mag7ster/rpmbridge --asset 'rpmbridge-*.${basearch}.rpm'
+dnf rpmbridge add https://github.com/mag7ster/rpmbridge --asset 'rpmbridge-*.${basearch}.rpm' --dry-run --allow-unsigned
+sudo dnf rpmbridge add https://github.com/mag7ster/rpmbridge --asset 'rpmbridge-*.${basearch}.rpm' --allow-unsigned
 sudo dnf rpmbridge check rpmbridge
 ```
 
