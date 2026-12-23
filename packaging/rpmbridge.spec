@@ -45,6 +45,10 @@ Native libdnf5 plugin for TOML-defined HTTPS sources with local RPM metadata.
 %{_libexecdir}/rpmbridge
 
 %changelog
+* Wed Dec 23 2026 rpmbridge <build@localhost> - 0.3.0-1
+- Expose recent releases to DNF for downgrades, reinstalls and history undo.
+- Add source.release_limit and restrict older builds to matching names and architectures.
+
 * Mon Dec 14 2026 rpmbridge <build@localhost> - 0.2.3-1
 - Group sources into rpmbridge and rpmbridge-unsigned by signature policy.
 - Reuse verified metadata and skip preparation for repository listings.

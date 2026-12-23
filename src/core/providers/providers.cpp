@@ -13,6 +13,7 @@
 #include <jsoncons/json.hpp>
 #include <jsoncons_ext/jsonpath/jsonpath.hpp>
 #include <map>
+#include <ranges>
 #include <re2/re2.h>
 
 namespace rpmbridge::core {
@@ -73,6 +74,8 @@ struct ReleaseFilter {
     const std::string& tag;
     const std::string& asset;
     Diagnostics* report;
+    int64_t remaining;
+    std::vector<Asset> selected_assets{};
 
     bool skip(bool other_tag) const {
         return other_tag && (!report || !report->tag.empty() || asset == "*.rpm" || asset == "*");
@@ -94,18 +97,25 @@ struct ReleaseFilter {
         return !other_tag && !other_asset;
     }
 
-    void selected(const std::string& version) const {
+    bool append(const std::string& version, std::vector<Asset> files) {
         if (report && report->tag == version) {
             report->tag.clear();
             report->candidates.clear();
         }
+        // Older releases must not trigger rename or delay diagnostics.
+        report = nullptr;
+        check(files.size() + selected_assets.size() <= 100,
+              "Narrow source.asset or reduce source.release_limit to at most 100 RPMs");
+        selected_assets.append_range(std::views::as_rvalue(files));
+        return --remaining == 0;
     }
 };
 
-std::vector<Asset> github_html(const std::string& repo, bool include_prereleases, const ReleaseFilter& filter,
+std::vector<Asset> github_html(const std::string& repo, bool include_prereleases, ReleaseFilter filter,
                                const Document& read) {
     auto web = "https://github.com/" + repo + "/releases";
     int fragments = 0;
+    const auto budget = std::max<int64_t>(4, filter.remaining);
     bool archived = false;
     auto releases = github_releases(read(web), repo, archived);
     if (filter.report) {
@@ -121,19 +131,26 @@ std::vector<Asset> github_html(const std::string& repo, bool include_prereleases
             continue;
         }
         // Bound extra page requests before falling back to paginated REST discovery.
-        if (++fragments > 4) {
+        if (++fragments > budget) {
             break;
         }
-        auto files = github_assets(read(web + "/expanded_assets/" + version), repo, version);
+        std::vector<Asset> files;
+        try {
+            files = github_assets(read(web + "/expanded_assets/" + version), repo, version);
+        } catch (const std::runtime_error& error) {
+            if (filter.selected_assets.empty()) {
+                throw;
+            }
+            std::cerr << "Stopping GitHub release history at " << version << ": " << error.what() << '\n';
+            break;
+        }
         std::erase_if(files,
                       [&](const Asset& file) { return !filter.matches(version, other_tag, file.name); });
-        if (!files.empty()) {
-            filter.selected(version);
-            check(files.size() <= 100, "Narrow source.asset to at most 100 packages");
-            return files;
+        if (!files.empty() && filter.append(version, std::move(files))) {
+            break;
         }
     }
-    return {};
+    return std::move(filter.selected_assets);
 }
 
 void find_checksums(const toml::table& p, const json& entries, std::vector<Asset>& result) {
@@ -191,7 +208,7 @@ bool archived(const std::string& body) {
 }
 
 std::vector<Asset> releases(const toml::table& cfg, const std::string& provider, const Document& read,
-                            Diagnostics* report, std::chrono::sys_seconds now) {
+                            Diagnostics* report, std::chrono::sys_seconds now, int64_t limit) {
     auto src = cfg["source"];
     auto p = profile(provider);
     auto age = min_release_age(cfg);
@@ -206,15 +223,15 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
     auto tag = src["tag"].value_or(std::string("*"));
     const bool include_prereleases = src["include_prereleases"].value_or(false);
     auto asset = src["asset"].value_or(std::string("*.rpm"));
-    ReleaseFilter filter{tag, asset, report};
+    ReleaseFilter filter{tag, asset, report, limit};
     // HTML can show the last edit instead of the publication time.
     if (provider == "github" && !src["host"] &&
         p["host"].value_or(std::string{}) == "https://api.github.com" && src["github_html"].value_or(true) &&
         !age.count()) {
         Diagnostics candidate;
         try {
-            auto files =
-                github_html(repo, include_prereleases, {tag, asset, report ? &candidate : nullptr}, read);
+            auto files = github_html(repo, include_prereleases,
+                                     {tag, asset, report ? &candidate : nullptr, limit}, read);
             if (!files.empty()) {
                 if (report) {
                     *report = std::move(candidate);
@@ -285,7 +302,6 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             if (result.empty()) {
                 continue;
             }
-            filter.selected(version);
             if (age.count()) {
                 auto date = release_field(p, release, "published_at");
                 auto text = date.is_string() ? date.as<std::string>() : "";
@@ -293,7 +309,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                     text.contains('\0') ? nullptr : g_date_time_new_from_iso8601(text.c_str(), nullptr),
                     g_date_time_unref};
                 if (!published) {
-                    if (report && report->delay.empty()) {
+                    if (filter.report && report->delay.empty()) {
                         report->delay = "Invalid publication date for " + version;
                     }
                     continue;
@@ -305,7 +321,7 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
                     eligible += std::chrono::seconds(1);
                 }
                 if (eligible > now) {
-                    if (report && report->delay.empty()) {
+                    if (filter.report && report->delay.empty()) {
                         report->delay = std::format("Waiting for {} until {:%F %T} UTC", version, eligible);
                     }
                     continue;
@@ -315,7 +331,13 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
             if (!cfg["checksum"]["provider"]) {
                 find_checksums(p, entries, result);
             }
-            return result;
+            if (filter.append(version, std::move(result))) {
+                break;
+            }
+        }
+        // Do not spend extra API requests just to fill the history window.
+        if (!filter.selected_assets.empty()) {
+            return std::move(filter.selected_assets);
         }
         if (url.find("{page}") == std::string::npos) {
             break;
@@ -323,6 +345,11 @@ std::vector<Asset> releases(const toml::table& cfg, const std::string& provider,
         previous = std::move(raw);
     }
     return {};
+}
+
+std::vector<Asset> latest_assets(toml::table cfg, const Document& read) {
+    cfg["source"].as_table()->insert_or_assign("release_limit", 1);
+    return discover(cfg, read);
 }
 
 std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagnostics* report,
@@ -335,7 +362,7 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagno
     if (provider == "direct") {
         result.push_back({url, "", 0});
     } else if (provider != "json" && provider != "html" && provider != "regex") {
-        result = releases(cfg, provider, read, report, now);
+        result = releases(cfg, provider, read, report, now, release_limit(cfg));
     } else {
         auto body = read(url);
         auto link = [&](const std::string& value) { return resolve(url, expand(pattern, "{url}", value)); };
@@ -393,16 +420,24 @@ std::vector<Asset> discover(const toml::table& cfg, const Document& read, Diagno
     check(result.size() <= 100, "Narrow source.asset to at most 100 packages");
     std::string last_url, manifest;
     for (auto& item : result) {
-        if (item.checksum_url.empty() || item.sidecar) {
-            checksum(item, cfg, read);
-        } else {
-            checksum(item, cfg, [&](const std::string& url) {
-                if (url != last_url) {
-                    manifest = read(url);
-                    last_url = url;
-                }
-                return manifest;
-            });
+        try {
+            if (item.checksum_url.empty() || item.sidecar) {
+                checksum(item, cfg, read);
+            } else {
+                checksum(item, cfg, [&](const std::string& url) {
+                    if (url != last_url) {
+                        manifest = read(url);
+                        last_url = url;
+                    }
+                    return manifest;
+                });
+            }
+        } catch (const SourceUnavailable& error) {
+            if (item.tag == result.front().tag) {
+                throw;
+            }
+            std::cerr << "Skipping older release " << item.tag << ": " << error.what() << '\n';
+            item.digest.clear();
         }
     }
     return result;

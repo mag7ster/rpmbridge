@@ -28,7 +28,7 @@ Only these two names are accepted. Environment variables are never read from the
 
 ## Discovery
 
-For release providers, `source.package = "myapp"` requires the exact RPM name in every selected header. A mismatch makes the entire source unavailable for this operation. The [add command](commands.md) sets this field automatically. Omit it for hand-written sources that intentionally provide several package names.
+For release providers, `source.package = "myapp"` requires the exact RPM name in every selected header of the first matching release. A mismatch makes the entire source unavailable for this operation. The [add command](commands.md) sets this field automatically. Omit it for hand-written sources that intentionally provide several package names.
 
 | source.provider | Required fields | Optional fields |
 | --- | --- | --- |
@@ -41,7 +41,23 @@ For release providers, `source.package = "myapp"` requires the exact RPM name in
 | html | url, selector | attribute, asset, template |
 | regex | url, regex | asset, template |
 
-Release providers select the first matching release in API order, searching at most ten pages. The default globs are `*` for tags and `*.rpm` for assets. Use `owner/project` for repository names. GitLab also accepts subgroups and defaults to `https://gitlab.com`. Set host to the HTTPS instance URL without a trailing slash.
+Release providers search up to ten API pages for the first matching release, then collect up to three matching releases from that page in feed order. The default globs are `*` for tags and `*.rpm` for assets. Use `owner/project` for repository names. GitLab also accepts subgroups and defaults to `https://gitlab.com`. Set host to the HTTPS instance URL without a trailing slash.
+
+### Version history
+
+Set `release_limit` under `[source]` for GitHub, GitLab, Codeberg, Forgejo, Gitea or a custom release profile. The default is 3. Use 1 for the previous single-release behavior or up to 10 for a longer history. The limit counts matching releases, including the first. DNF orders the resulting packages by RPM epoch, version and release.
+
+```toml
+[source]
+provider = "github"
+repository = "owner/project"
+asset = "myapp-*.${basearch}.rpm"
+release_limit = 5
+```
+
+Only older builds matching the first release's RPM names and architectures are included. They require a SHA-256, size and HTTP range support even when preliminary full downloads are allowed. A missing checksum or unavailable older RPM can leave fewer versions. Conflicting checksums for the same NEVRA stop preparation. The 100 RPM limit applies across all selected releases.
+
+A pinned checksum, fixed `checksum.length` or manual approval limits the source to one release. Direct URLs expose one file. JSON, HTML and regex sources can expose multiple versions through their existing selectors. See [version commands](commands.md#working-with-versions).
 
 Set `include_prereleases = true` under `[source]` to consider both stable releases and prereleases. Tag and asset filters still apply. By default, discovery and diagnostics skip releases marked as prereleases. Drafts are always skipped.
 
@@ -71,7 +87,7 @@ repository = "owner/project"
 asset = "app-*.${basearch}.rpm"
 ```
 
-The worker checks the first releases page and up to four asset lists. It pairs each RPM with the SHA-256 in its own row and probes the download URL for the exact size. GitHub can change the page markup, including prerelease badges. Use REST if prerelease exclusion is critical.
+The worker checks the first releases page and up to four asset lists (more if `release_limit` exceeds four). It pairs each RPM with the SHA-256 in its own row and probes the download URL for the exact size. GitHub can change the page markup, including prerelease badges. Use REST if prerelease exclusion is critical.
 
 Unrecognized markup, a missing digest, an oversized document or HTTP 404/410 triggers a fresh search through the REST API. If the HTML search finds no matching package, REST handles deeper history. A configured `trust.min_release_age` always uses REST for the publication timestamp. Network errors and rate limits do not trigger a switch to REST.
 

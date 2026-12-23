@@ -35,6 +35,8 @@ sudo dnf install rpmbridge
 sudo dnf upgrade rpmbridge
 ```
 
+Release sources expose up to three matching releases by default for [downgrades and reinstalls](docs/commands.md#working-with-versions).
+
 See the [command reference](docs/commands.md) for filters, diagnostics and repairs. For other providers, write a [source configuration](docs/configuration.md) in `/etc/rpmbridge/sources.d/`.
 
 ## Security

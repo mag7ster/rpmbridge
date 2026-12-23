@@ -79,8 +79,11 @@ TEST_F(Discovery, GithubHtmlKeepsEachDigestWithItsOwnAsset) {
     source.insert("asset", "app*.rpm");
     replies[web + "/expanded_assets/v2"] = expand(fixture("api/github-assets.html"), "/v1/", "/v2/");
     assets = discover(cfg, read);
-    ASSERT_EQ(assets.size(), 1u);
+    ASSERT_EQ(assets.size(), 2u);
     EXPECT_EQ(assets.front().tag, "v2");
+    EXPECT_EQ(assets.back().tag, "v1");
+    source.insert("release_limit", 1);
+    EXPECT_EQ(discover(cfg, read).size(), 1u);
 }
 
 TEST_F(Discovery, GithubHtmlChecksEachTagPathComponent) {
@@ -340,6 +343,27 @@ TEST_F(Discovery, IncludesPrereleasesOnlyOnRequestAndAlwaysSkipsDrafts) {
     source.erase("github_html");
     source.insert_or_assign("provider", "gitlab");
     EXPECT_THROW(validate(toml::table{{"source", source}}), runtime_error);
+}
+
+TEST_F(Discovery, ReleaseHistoryRespectsLimitAndFilters) {
+    auto source = github_api();
+    source.insert("tag", "v*");
+    source.insert("include_prereleases", true);
+    replies["https://api.github.com/repos/a/b/releases?per_page=30&page=1"] = fixture("api/diagnostics.json");
+    toml::table cfg{{"source", source}};
+    Diagnostics report;
+    auto all = discover(cfg, read, &report);
+    ASSERT_EQ(all.size(), 3u);
+    EXPECT_EQ(all[0].tag, "v4");
+    EXPECT_EQ(all[1].tag, "v2");
+    EXPECT_EQ(all[2].tag, "v1");
+    EXPECT_TRUE(report.tag.empty());
+    cfg["source"].as_table()->insert("release_limit", 2);
+    EXPECT_EQ(discover(cfg, read).size(), 2u);
+    EXPECT_EQ(latest_assets(cfg, read).size(), 1u);
+    cfg["source"].as_table()->erase("release_limit");
+    cfg.insert("trust", toml::table{{"missing_checksum", "manual"}});
+    EXPECT_EQ(discover(cfg, read).size(), 1u);
 }
 
 TEST_F(Discovery, RequiresBooleanArchiveFlag) {

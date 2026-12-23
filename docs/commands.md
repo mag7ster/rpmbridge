@@ -51,6 +51,22 @@ sudo dnf install myapp
 
 Retry `sudo dnf upgrade` if you were updating. The first prompt authorizes one full transfer. Check the URL, NEVRA, size and digest before accepting the second prompt. A locally computed digest only records the downloaded bytes. Compare against an independent value when available. DNF still verifies the RPM signature during the transaction. The command rejects `-y`.
 
+## Working with versions
+
+After upgrading from 0.2.x, refresh once to populate the history of existing sources.
+
+```sh
+dnf --refresh repoquery --available myapp
+dnf list --showduplicates myapp
+sudo dnf downgrade myapp
+sudo dnf reinstall myapp
+sudo dnf distro-sync myapp
+```
+
+Pass a specific NEVRA from `repoquery` to `install`, `downgrade` or `download` to select an exact build. For an installed package, `downgrade` selects a lower version and `reinstall` needs the installed version. `distro-sync` can upgrade or downgrade packages across enabled repositories.
+
+DNF history can undo an upgrade with `sudo dnf history undo ID` if the old package and its dependencies are still available. Review the entire transaction before confirming. The [release limit](configuration.md#version-history) controls discovery. rpmbridge does not archive deleted packages. Older versions can contain known vulnerabilities.
+
 ## Source diagnostics
 
 `list` reads cached status offline. Root and regular users have separate caches. Run `sudo dnf rpmbridge list` to see the status from system upgrades. An unchecked source has no recorded status for the current configuration and DNF target.

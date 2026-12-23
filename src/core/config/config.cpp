@@ -30,6 +30,21 @@ std::chrono::seconds min_release_age(const toml::table& cfg) {
     return std::chrono::seconds(count * unit);
 }
 
+int64_t release_limit(const toml::table& cfg) {
+    const bool single = cfg["trust"]["missing_checksum"] || cfg["checksum"]["length"] ||
+                        cfg["checksum"]["provider"].value_or(std::string{}) == "config";
+    auto field = cfg["source"]["release_limit"];
+    if (!field) {
+        return single ? 1 : 3;
+    }
+    auto count = field.value_or(int64_t{0});
+    check(field.is_integer() && count >= 1 && count <= 10,
+          "Set source.release_limit to an integer from 1 to 10");
+    check(!single || count == 1,
+          "Use source.release_limit = 1 with a pinned checksum, fixed length or manual approval");
+    return count;
+}
+
 toml::table validate(const toml::table& cfg) {
     using Keys = std::set<std::string>;
     static const std::map<std::string, Keys> sources = {
@@ -48,6 +63,7 @@ toml::table validate(const toml::table& cfg) {
     check(!age.count() || release, "trust.min_release_age requires a release provider");
     toml::table release_profile;
     if (release) {
+        release_limit(cfg);
         release_profile = profile(src);
         check(!age.count() || release_profile.contains("published_at"), "Profile has no published_at field");
         if (cfg["source"]["include_prereleases"]) {
@@ -68,6 +84,9 @@ toml::table validate(const toml::table& cfg) {
         for (auto& [field, value] : *node.as_table()) {
             std::string k(field.str());
             bool ok = false;
+            if (release && table == "source" && k == "release_limit") {
+                continue;
+            }
             if (table == "trust" && k == "min_release_age") {
                 continue;
             }
@@ -100,6 +119,9 @@ toml::table validate(const toml::table& cfg) {
                 std::string allowed = "provider";
                 for (const auto& field : fields) {
                     allowed += ", " + field;
+                }
+                if (release) {
+                    allowed += ", release_limit";
                 }
                 if (release && release_profile.contains("prerelease")) {
                     allowed += ", include_prereleases";

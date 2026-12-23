@@ -6,6 +6,7 @@
 
 namespace rpmbridge::core {
 
+int64_t release_limit(const toml::table& cfg);
 toml::table validate(const toml::table& cfg);
 
 void expand_variables(toml::table& cfg, const Variables& vars);

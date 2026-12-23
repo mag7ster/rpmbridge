@@ -50,6 +50,26 @@ TEST_F(Validation, ApprovalRequiresBothHashesAndExactFields) {
     EXPECT_THROW(validate_approval(record), std::runtime_error);
 }
 
+TEST_F(Validation, ReleaseHistoryBoundsAndPins) {
+    toml::table cfg{{"source", from_url("https://github.com/a/b", "")}};
+    auto& source = *cfg["source"].as_table();
+    for (auto count : {0, -1, 11}) {
+        source.insert_or_assign("release_limit", count);
+        EXPECT_THROW(validate(cfg), std::runtime_error);
+    }
+    source.insert_or_assign("release_limit", "3");
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+    source.insert_or_assign("release_limit", 10);
+    EXPECT_NO_THROW(validate(cfg));
+    cfg.insert("checksum", toml::table{{"provider", "config"}, {"sha256", std::string(64, 'a')}});
+    EXPECT_THROW(validate(cfg), std::runtime_error);
+    source.insert_or_assign("release_limit", 1);
+    EXPECT_NO_THROW(validate(cfg));
+    auto direct = config("direct");
+    direct["source"].as_table()->insert("release_limit", 2);
+    EXPECT_THROW(validate(direct), std::runtime_error);
+}
+
 TEST_F(Validation, AcceptsVersionOne) {
     EXPECT_NO_THROW(validate(config("direct")));
 }

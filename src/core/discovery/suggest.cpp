@@ -52,7 +52,7 @@ Asset suggest(toml::table& cfg, const Document& read, const std::string& arch) {
         cfg.insert("trust", toml::table{});
         cfg["trust"].as_table()->insert_or_assign("missing_checksum", "manual");
     }
-    auto matches = discover(cfg, read);
+    auto matches = latest_assets(cfg, read);
     check(matches.size() == 1 && matches.front().url == item.url && matches.front().tag == item.tag &&
               matches.front().digest == item.digest,
           "Ambiguous generated filters. Specify --asset and --tag");

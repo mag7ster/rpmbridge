@@ -30,9 +30,10 @@ std::vector<std::string> html_links(const std::string& body, const std::string& 
                                     const std::string& attribute);
 void validate_paths(const toml::table& cfg);
 void validate_expression(const std::string& path);
-std::vector<Asset> releases(const toml::table& cfg, const std::string& provider, const Document& read,
-                            Diagnostics* report = nullptr,
-                            std::chrono::sys_seconds now =
-                                std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+std::vector<Asset> latest_assets(toml::table cfg, const Document& read);
+std::vector<Asset> releases(
+    const toml::table& cfg, const std::string& provider, const Document& read, Diagnostics* report = nullptr,
+    std::chrono::sys_seconds now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()),
+    int64_t limit = 1);
 
 } // namespace rpmbridge::core

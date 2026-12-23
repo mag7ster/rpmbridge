@@ -38,6 +38,7 @@ let url, server, interrupt, requests = 0;
 const waiting = [];
 const targetRequests = [];
 const files = [];
+const versions = new Map();
 try {
     execFileSync('openssl',
                  [
@@ -108,6 +109,16 @@ try {
                     reply.end(JSON.stringify([ {link : '/test.rpm', digest : sha(rpm), size : rpm.length} ]));
             return;
         }
+        if (req.url === '/api/v1/repos/history/app')
+            return res.end(JSON.stringify({archived: false}));
+        if (req.url.startsWith('/api/v1/repos/history/app/releases?')) {
+            const releases = Array.from(versions, ([name, data]) => ({
+                tag_name: 'v' + name.at(-5),
+                assets: [{name, size: data.length, digest: 'sha256:' + sha(data),
+                          browser_download_url: url + '/' + name}]
+            }));
+            return res.end(JSON.stringify(releases));
+        }
         if (req.url === '/api/v1/repos/a/b')
             return res.end(JSON.stringify({archived : scenario === 'renamed'}));
         if (req.url.startsWith('/api/v1/repos/a/b/releases?')) {
@@ -163,8 +174,9 @@ try {
             const link = req.url === '/other-manifest' ? '/other.rpm' : '/second/test.rpm';
             return res.end(JSON.stringify([{link, digest: sha(other), size: other.length}]));
         }
-        assert(['/other.rpm', '/second/test.rpm', '/test.rpm'].includes(req.url));
-        const artifact = req.url === '/test.rpm' ? rpm : other;
+        const historical = versions.get(req.url.slice(1));
+        assert(historical || ['/other.rpm', '/second/test.rpm', '/test.rpm'].includes(req.url));
+        const artifact = historical ?? (req.url === '/test.rpm' ? rpm : other);
         if (!req.headers.range) {
             if (artifact === other) otherDownloads++;
             else full++;
@@ -331,9 +343,44 @@ try {
         assert.equal(readFileSync('/usr/share/rpmbridge-other/version','utf8').trim(), '2');
         await promisify(execFile)('dnf', ['-y', '--repo=rpmbridge', 'remove', 'rpmbridge-other']);
         console.log('Mixed transaction blocked, manually approved and reused exactly one full download');
+        rmSync(otherPath);
+        for (const version of [2, 1]) {
+            const name = pkg + '-' + version + '.rpm';
+            versions.set(name, readFileSync(bundle + '/' + name));
+        }
+        const history = readFileSync(new URL('./fixtures/config/history.toml', import.meta.url), 'utf8')
+                            .replace('{origin}', url);
+        writeFileSync(path, history);
+        const dnf = (...args) => promisify(execFile)('dnf', ['-y', '--repo=rpmbridge', ...args], {timeout: 30000});
+        const older = pkg + '-1-1.noarch';
+        const beforeQuery = full;
+        const available = (await dnf('repoquery', '--available', pkg)).stdout;
+        assert.match(available, /fixture-(?:0:)?1-1/);
+        assert.match(available, /fixture-(?:0:)?2-1/);
+        assert((await dnf('-C', 'list', '--showduplicates', pkg)).stdout.includes('1-1'));
+        assert.equal(full, beforeQuery);
+        await dnf('downgrade', pkg);
+        assert.equal(installed(), '1');
+        await dnf('history', 'undo', 'last');
+        assert.equal(installed(), '2');
+        await dnf('downgrade', older);
+        assert.equal(installed(), '1');
+        await dnf('reinstall', pkg);
+        assert.equal(installed(), '1');
+        await dnf('distro-sync', pkg);
+        assert.equal(installed(), '2');
+        await dnf('remove', pkg);
+        await dnf('install', older);
+        assert.equal(installed(), '1');
+        await dnf('upgrade', pkg);
+        assert.equal(installed(), '2');
+        await dnf('download', '--destdir=' + tmp, older);
+        assert.equal(sha(readFileSync(tmp + '/' + pkg + '-1.rpm')), sha(versions.get(pkg + '-1.rpm')));
+        writeFileSync(path, history + '\nrelease_limit = 1\n');
+        assert.doesNotMatch((await query()).stdout, /fixture-(?:0:)?1-1/);
         await transact('remove');
         rmSync(path);
-        rmSync(otherPath);
+        console.log('Version queries, downgrade, history undo, reinstall, distro-sync, install and download passed');
         rpm = readFileSync(fixture);
         manifestRequests = ranges = full = conditional = 0;
         console.log('Signed install, rejected substitution, signed upgrade and removal passed');

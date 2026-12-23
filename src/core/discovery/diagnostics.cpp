@@ -59,7 +59,7 @@ void review_candidates(const Diagnostics& report, const toml::table& cfg, const 
             auto& source = *exact["source"].as_table();
             source.insert_or_assign("tag", report.tag);
             source.insert_or_assign("asset", name);
-            auto assets = discover(exact, read);
+            auto assets = latest_assets(exact, read);
             check(assets.size() == 1 && !assets.front().digest.empty(),
                   "Expected one RPM with external SHA-256");
             auto p = package(assets.front(), scratch, Download::headers, true);
@@ -94,7 +94,7 @@ void review_candidates(const Diagnostics& report, const toml::table& cfg, const 
             auto candidate = toml::parse(updated);
             expand_variables(candidate, vars);
             validate(candidate);
-            auto matches = discover(candidate, read);
+            auto matches = latest_assets(candidate, read);
             check(matches.size() == 1 && matches.front().url == assets.front().url &&
                       matches.front().tag == report.tag && matches.front().digest == assets.front().digest,
                   "Suggested pattern is ambiguous");

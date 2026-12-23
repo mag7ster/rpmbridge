@@ -233,7 +233,9 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
     cr_package_parser_init();
     cr_xml_dump_init();
     std::vector<Package> packages;
-    std::set<std::string> names;
+    std::map<std::string, std::string> names;
+    std::set<std::pair<std::string, std::string>> current;
+
     // Separate generations with an index checksum from older cache entries.
     std::string identity = "repomd-sha256\n";
     const bool inspect = mode == PrepareMode::inspect || mode == PrepareMode::suggest;
@@ -258,18 +260,48 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
                                                      : report.delay);
     }
     for (auto& asset : assets) {
+        const bool older = asset.tag != assets.front().tag;
+        if (older && asset.digest.empty()) {
+            std::cerr << "Skipping older RPM without SHA-256: " << asset.url << '\n';
+            continue;
+        }
         if (allow_unsigned) {
             check(!asset.digest.empty(), "trust.allow_unsigned requires an external SHA-256 for each RPM");
         }
         const bool missing = asset.digest.empty();
-        auto policy = approving                                                ? Download::approve
-                      : manual && missing                                      ? Download::pending
-                      : cfg["metadata"]["allow_full_download"].value_or(false) ? Download::fallback
-                                                                               : Download::headers;
-        auto p = from_source([&] { return package(asset, cache, policy, inspect || approving); });
+        auto policy = approving                                                          ? Download::approve
+                      : manual && missing                                                ? Download::pending
+                      : !older && cfg["metadata"]["allow_full_download"].value_or(false) ? Download::fallback
+                                                                                         : Download::headers;
+        Package p(nullptr, cr_package_free);
+        try {
+            p = package(asset, cache, policy, inspect || approving);
+        } catch (const SourceUnavailable& error) {
+            if (!older) {
+                record("Unavailable");
+                throw;
+            }
+            std::cerr << "Skipping unavailable older RPM " << asset.url << ": " << error.what() << '\n';
+            continue;
+        } catch (const RangeError& error) {
+            if (!older) {
+                throw;
+            }
+            std::cerr << "Skipping older RPM " << asset.url << ": " << error.what() << '\n';
+            continue;
+        }
         std::unique_ptr<char, decltype(&g_free)> name{cr_package_nevra(p.get()), g_free};
         check(name != nullptr, "Missing RPM NEVRA");
-        check(names.insert(name.get()).second, "Duplicate NEVRA, narrow source.asset");
+        if (!older) {
+            current.emplace(p->name, p->arch);
+        } else if (!current.contains({p->name, p->arch})) {
+            continue;
+        }
+        auto [seen, added] = names.emplace(name.get(), p->pkgId);
+        if (!added && older && seen->second == p->pkgId) {
+            continue;
+        }
+        check(added, "Duplicate NEVRA, narrow source.asset or reduce source.release_limit");
         if (auto expected = cfg["source"]["package"].value<std::string>(); expected && *expected != p->name) {
             auto mismatch = std::string("Expected package ") + *expected + ", got " + p->name;
             record(mismatch);
@@ -317,13 +349,13 @@ void prepare(fs::path file, fs::path root, PrepareMode mode, std::string key, co
         return;
     }
     history.tag = assets.front().tag;
-    if (packages.size() == 1 && !history.previous.empty() && history.previous != packages.front()->name) {
+    if (current.size() == 1 && !history.previous.empty() && history.previous != packages.front()->name) {
         if (!state.empty()) {
             state += ", ";
         }
         state += "Package name changed from " + history.previous + " to " + packages.front()->name;
     }
-    history.previous = packages.size() == 1 ? packages.front()->name : "";
+    history.previous = current.size() == 1 ? packages.front()->name : "";
     if (!checking) {
         publish(cache, packages, identity);
     }

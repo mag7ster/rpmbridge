@@ -1,0 +1,7 @@
+[source]
+provider = "forgejo"
+host = "{origin}"
+repository = "history/app"
+tag = "v*"
+asset = "rpmbridge-fixture-*.rpm"
+package = "rpmbridge-fixture"
